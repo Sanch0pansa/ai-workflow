@@ -1,0 +1,550 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>StageExecutor — архитектура исполнения стадий</title>
+<style>
+:root { --paper: #f7f5ef; --ink: #202821; --muted: #516053; --line: #d6dcd2; --accent: #215544; --tint: #e8f0e8; --white: #fffefa; --deep: #172b23; }
+* { box-sizing: border-box; }
+html { scroll-padding-top: 1.25rem; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.65 system-ui, sans-serif; overflow-wrap: anywhere; }
+header { background: var(--deep); color: #fffefa; }
+header > div, .layout { max-width: 1240px; margin: auto; padding-inline: clamp(1rem, 4vw, 3rem); }
+header > div { padding-block: clamp(2.5rem, 7vw, 5.5rem); }
+h1, h2 { font-family: Georgia, serif; line-height: 1.13; letter-spacing: -.035em; }
+h1 { font-size: clamp(2.65rem, 7vw, 5.25rem); margin: .2em 0; }
+h2 { font-size: clamp(1.85rem, 4vw, 2.85rem); margin: 0 0 .85em; }
+h3 { line-height: 1.25; font-size: 1.22rem; margin: 1.8em 0 .55em; }
+p { margin: .7em 0 1em; }
+.subtitle { font-size: clamp(1.05rem, 2vw, 1.3rem); max-width: 53ch; color: #dce8de; }
+.meta { font-size: .87rem; color: #bdcebf; }
+.layout { display: grid; grid-template-columns: 175px minmax(0, 1fr); gap: clamp(1.5rem, 4vw, 4.25rem); }
+nav { align-self: start; position: sticky; top: 1.3rem; padding-block: 3rem 1rem; font-size: .88rem; }
+nav a { display: block; margin-bottom: .75rem; }
+a { color: var(--accent); text-underline-offset: .18em; }
+a:focus-visible { outline: 2px solid var(--accent); outline-offset: .22em; }
+section { padding-block: 2.45rem; border-bottom: 1px solid var(--line); }
+section:first-child { padding-top: 3rem; }
+section:last-child { border-bottom: 0; }
+code, pre { font-family: ui-monospace, Consolas, monospace; font-size: .88em; }
+code { background: #eaece3; padding: .12em .27em; border-radius: .2em; overflow-wrap: anywhere; }
+pre { line-height: 1.55; background: var(--deep); color: #edf4eb; overflow: auto; padding: 1.05rem 1.2rem; border-radius: .4rem; tab-size: 4; }
+pre code { font-size: inherit; background: transparent; padding: 0; overflow-wrap: normal; }
+li + li { margin-top: .5em; }
+ul, ol { padding-inline-start: 1.45rem; }
+.note { background: var(--tint); border-left: 4px solid var(--accent); padding: .65rem 1.15rem; margin: 1.4rem 0; }
+.note p { margin: .45em 0; }
+.table-wrap { background: var(--white); overflow-x: auto; border: 1px solid var(--line); margin: 1.25rem 0; }
+table { width: 100%; border-collapse: collapse; min-width: 620px; font-size: .9rem; }
+th, td { text-align: left; vertical-align: top; padding: .75rem .85rem; border-bottom: 1px solid var(--line); }
+thead th { background: var(--tint); }
+tbody th { width: 22%; }
+tbody tr:last-child > * { border-bottom: 0; }
+figure { margin: 1.5rem 0; }
+.diagram { background: var(--white); border: 1px solid var(--line); padding: 1rem; border-radius: .4rem; }
+.diagram h3 { margin: 0 0 .7rem; }
+.flow { display: flex; align-items: stretch; gap: .5rem; list-style: none; padding: 0; margin: .55rem 0; }
+.flow li { display: flex; align-items: stretch; flex: 1 1 0; gap: .5rem; margin: 0; min-width: 0; }
+.flow li + li::before { content: "→"; align-self: center; color: var(--accent); font-weight: bold; }
+.node { display: block; flex: 1; background: var(--tint); padding: .6rem .7rem; border: 1px solid var(--line); border-radius: .3rem; line-height: 1.35; font-size: .9rem; overflow-wrap: anywhere; }
+.node small { display: block; margin-top: .25rem; color: var(--muted); }
+figcaption, .refs { color: var(--muted); font-size: .88rem; }
+figcaption { margin-top: .56rem; }
+.lanes { list-style: none; padding: 0; margin: 0; }
+.lanes li { display: grid; grid-template-columns: minmax(8rem, 1fr) 3fr; gap: .8rem; border-bottom: 1px solid var(--line); padding: .6rem 0; margin: 0; }
+.lanes li:last-child { border-bottom: 0; }
+.lanes strong { color: var(--accent); }
+details { background: var(--white); border: 1px solid var(--line); margin-top: 1rem; padding: .75rem 1rem; }
+summary { cursor: pointer; font-weight: 650; }
+@media (max-width: 850px) {
+  .layout { display: block; }
+  nav { position: static; padding: 1.25rem 0 0; display: flex; flex-wrap: wrap; gap: .4rem 1rem; }
+  nav a { margin: 0; }
+}
+@media (max-width: 590px) {
+  .flow { display: block; }
+  .flow li + li { flex-direction: column; gap: 0; }
+  .flow li + li::before { content: "↓"; }
+  .lanes li { grid-template-columns: 1fr; gap: .15rem; }
+}
+@media print {
+  body, header { background: white; color: black; }
+  .subtitle, .meta { color: #333; }
+  .layout { display: block; }
+  header > div, .layout { padding-inline: 0; }
+  header > div, section { padding-block: .7rem; }
+  nav { display: none; }
+  figure, tr, pre { break-inside: avoid; }
+  table { min-width: 0; }
+  pre { white-space: pre-wrap; background: #f0f0f0; color: black; }
+}
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <p class="meta">AI Workflow · Проект архитектуры · 21 ноября 2026</p>
+    <h1>StageExecutor</h1>
+    <p class="subtitle">Управление Codex из Go, продолжение после ответа человека и передача артефактов между стадиями.</p>
+  </div>
+</header>
+<div class="layout">
+<nav aria-label="Оглавление">
+  <a href="#proposal">Предложение</a>
+  <a href="#lifecycle">Жизненный цикл</a>
+  <a href="#agents">Интеграция с агентом</a>
+  <a href="#human">Участие человека</a>
+  <a href="#artifacts">Артефакты</a>
+  <a href="#contract">Изменения в Go</a>
+  <a href="#walkthrough">Разбор реализации</a>
+  <a href="#delivery">Порядок реализации</a>
+  <a href="#sources">Источники</a>
+</nav>
+<main>
+<section id="proposal">
+<h2>Предложение</h2>
+<p>Взять <strong>Codex App Server по stdio</strong> как основной адаптер. Go-координатор запускает и наблюдает активный ход, выдаёт инструменты, фиксирует выходы и запускает гейты. Когда нужен ответ человека, координатор сохраняет точку продолжения и освобождает исполнителя. Ответ приходит через внешний API или команду CLI, после чего запускается следующий ход <strong>той же попытки стадии</strong>.</p>
+<p><a href="#walkthrough">Сквозной разбор реализации с примерами Go и JSON-RPC</a>.</p>
+<p>Для первого сквозного теста достаточно <code>codex exec --json</code> и рабочей директории с манифестом. Этот же контракт контекста и выходов можно использовать с App Server. Другой агент подключается через собственный адаптер и объявляет поддерживаемые возможности.</p>
+<figure>
+<div class="diagram">
+<h3>От запуска стадии до следующей работы</h3>
+<ol class="flow">
+<li><span class="node"><strong>Go-координатор</strong><small>Сохраняет попытку и готовит входы</small></span></li>
+<li><span class="node"><strong>Адаптер агента</strong><small>Ведёт ход и обрабатывает инструменты</small></span></li>
+<li><span class="node"><strong>Выходные порты</strong><small>Проверка контракта и фиксация версий</small></span></li>
+<li><span class="node"><strong>Гейты</strong><small>Проверяют сохранённые артефакты</small></span></li>
+<li><span class="node"><strong>Планировщик</strong><small>Пересчитывает готовые стадии и гейты</small></span></li>
+</ol>
+</div>
+<figcaption>Если агенту нужен ответ, координатор паркует попытку до фиксации выходов. Человеческий гейт ждёт решения после фиксации.</figcaption>
+</figure>
+<h3>Что уже есть в проекте</h3>
+<ul>
+<li><code>StageExecutor.Execute(ctx, attempt)</code> принимает снимок <code>StageAttempt</code> и возвращает артефакты по портам или ошибку. Снимок содержит определение, спецификации, ID входов, прежние выходы и обратную связь. Содержимое входов и замечаний нужно разрешить через данные запуска и хранилище. <a href="../internal/app/stage_executor.go">Интерфейс</a> · <a href="../internal/domain/run/stage_attempt_context.go">Подготовка снимка</a>.</li>
+<li><code>StagesExecutionService</code> сохраняет <code>StartAttempt</code> перед запуском и после возврата вызывает <code>SubmitOutputs</code> или <code>FailAttempt</code>. Готовые стадии вычисляются один раз за вызов. <code>gateExecutors</code> переданы в сервис, вызовов гейтов пока нет. <a href="../internal/app/execution.go">Координатор</a>.</li>
+<li>Домен проверяет актуальность попытки, фиксирует полный набор выходов и привязывает гейты к конкретным ID. Инвалидирование закрывает старую попытку для поздних результатов. Хранилище пока выражено отдельными <code>ReadRun</code> и <code>SaveRun</code>, поэтому конкурентная обработка требует атомарного обновления. <a href="domain.md">Правила домена</a> · <a href="../internal/app/run_store.go">RunStore</a>.</li>
+</ul>
+</section>
+
+<section id="lifecycle">
+<h2>1. Кто управляет выполнением</h2>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Варианты жизненного цикла">
+<table>
+<thead><tr><th scope="col">Вариант</th><th scope="col">Как работает</th><th scope="col">Когда выбирать</th></tr></thead>
+<tbody>
+<tr><th scope="row">Go запускает дочерний процесс</th><td>Один Go-воркер наблюдает активный ход, читает события и обрабатывает отмену. Воркер может быть CLI-командой, которая выходит, когда доступная работа закончилась или перешла в ожидание.</td><td>Стартовый вариант для одного хоста. Минимум инфраструктуры, понятный владелец процесса и worktree.</td></tr>
+<tr><th scope="row">Go ставит работу в очередь</th><td>Запуск и отмена идут через сохранённые задания. Отдельный воркер владеет процессом агента, обновляет аренду и пишет результат. Координатор может завершить свой процесс сразу после записи задания.</td><td>Когда нужны несколько машин, изоляция и восстановление после перезапуска. Потребуются supervisor, восстановление просроченных работ и доступ к workspace на нужном воркере.</td></tr>
+<tr><th scope="row">Go отправляет задачу в управляемый сервис</th><td>Адаптер сохраняет ID задания. Завершение приходит через событие либо обнаруживается опросом. Отмена идёт отдельной командой провайдеру.</td><td>Когда сервис предоставляет нужную изоляцию, API отмены, доступ к артефактам и нужные инструменты. Codex Cloud иллюстрирует удалённое исполнение, а наличие подходящего программного контракта для стадии требует отдельной проверки. <a href="#src-cloud">Codex Cloud</a>.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Вариант «запустить агента и выйти» работает, когда ответственность за наблюдение уже передана воркеру или внешнему сервису. Источником завершения служит терминальное событие протокола или статус управляемого задания. Для CLI дополнительно проверяется статус процесса. Если поток оборвался до подтверждённого результата, координатор сохраняет техническую ошибку или неопределённый исход для восстановления. Инструмент <code>submit_outputs</code> можно использовать для регистрации кандидатов, а переход состояния делает координатор.</p>
+<h3>Отмена и восстановление</h3>
+<ul>
+<li><strong>Активный ход.</strong> Вызов Go ограничен контекстом воркера. Для App Server отмена отправляет <code>turn/interrupt</code> с <code>threadId</code> и <code>turnId</code> через отдельный короткий контекст. Ответ на RPC подтверждает запрос, завершение хода подтверждается <code>turn/completed</code>. При зависании локальный supervisor останавливает принадлежащую воркеру группу процессов или контейнер, затем дожидается <code>Wait</code> и закрытия потоков. <code>exec.CommandContext</code> по умолчанию убивает непосредственно дочерний процесс, поэтому очистку его потомков нужно проверить отдельно. <a href="#src-app-server">App Server</a> · <a href="#src-go-exec">Go os/exec</a>.</li>
+<li><strong>Отмена из другого процесса.</strong> API фиксирует намерение отмены в хранилище, воркер видит его и отменяет локальный <code>ctx</code>. Уход HTTP-клиента после записи задания и штатная остановка воркера имеют отдельную семантику. При пользовательской отмене MVP может закрывать запуск на прикладном уровне, чтобы планировщик автоматически не создал новую попытку.</li>
+<li><strong>Возврат или изменение workflow.</strong> Сначала фиксируется инвалидирование и отзывается право публикации. Затем снимаются вопросы и запрашивается физическая остановка. Даже если процесс завершился одновременно с отзывом, проверка ID текущей попытки и токена аренды в транзакции отсечёт позднюю запись.</li>
+<li><strong>Потеря воркера.</strong> По истечении аренды сначала проверяем журнал, состояние провайдера и наличие готового снимка результатов. Если старый процесс ещё может писать, останавливаем его или поднимаем новую генерацию в другом workspace. Действия с внешними эффектами требуют ключа идемпотентности или ручного разрешения неопределённого исхода.</li>
+</ul>
+</section>
+
+<section id="agents">
+<h2>2. Контекст и инструменты Codex из Go</h2>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Варианты интеграции с Codex">
+<table>
+<thead><tr><th scope="col">Интерфейс</th><th scope="col">Контекст и инструменты</th><th scope="col">Цена интеграции</th></tr></thead>
+<tbody>
+<tr><th scope="row">App Server<br>Go + JSON-RPC</th><td>Двунаправленный протокол, поток событий, управление thread/turn, регистрация <code>dynamicTools</code> на thread. Go принимает <code>item/tool/call</code> и маршрутизирует вызов обработчику.</td><td>Нужен небольшой клиент протокола и тесты совместимости. Регистрация динамических инструментов экспериментальная. <a href="#src-app-server">Протокол</a>.</td></tr>
+<tr><th scope="row"><code>codex exec</code><br>Go + subprocess</th><td>Промпт, файлы, поток JSONL, <code>--output-schema</code> и <code>--output-last-message</code>. Дополнительные инструменты доступны через настроенный MCP. <code>exec resume SESSION_ID</code> продолжает сохранённый диалог.</td><td>Быстрый сквозной запуск. JSONL здесь служит потоком наблюдения. Для паузы используем результат <code>needs_input</code>, записанный вопрос MCP или отдельный шаг workflow. <a href="#src-exec">CLI</a> · <a href="#src-mcp">MCP</a>.</td></tr>
+<tr><th scope="row">Официальный Codex SDK<br>Go + sidecar</th><td>Официальный гайд описывает TypeScript и Python. TypeScript оборачивает <code>codex exec</code>. Python работает с App Server через JSON-RPC и поставляется с закреплённым runtime.</td><td>Уместно при готовом сервисе на Node.js или Python. Возникает свой Go↔sidecar протокол. Для обязательных callback-ов и прерываний проверять возможности конкретной библиотеки и версии. В официальном гайде Go SDK для Codex не найден. <a href="#src-sdk">Codex SDK</a> · <a href="#src-ts">Исходник TypeScript</a>.</td></tr>
+<tr><th scope="row">Responses API<br><code>openai-go</code></th><td>Go передаёт описание функций, принимает вызовы, исполняет их и возвращает результат по <code>call_id</code>. Между запросами можно сохранить всю историю или ссылку <code>previous_response_id</code> согласно выбранному режиму хранения.</td><td>Полный контроль инструментария и удобная пауза между запросами. Агентный цикл, файловые инструменты, изоляция, бюджеты и восстановление становятся задачами приложения. <a href="#src-responses">OpenAI API и Go SDK</a>.</td></tr>
+</tbody>
+</table>
+</div>
+<h3>Протокол рекомендуемого адаптера</h3>
+<ol>
+<li>Запустить <code>codex app-server --listen stdio://</code>. Отправить <code>initialize</code> с <code>capabilities.experimentalApi = true</code>, дождаться ответа, отправить <code>initialized</code>. Отдельно читать stderr. На stdout различать ответы на запросы, уведомления и обратные запросы сервера. Один reader и сериализованная запись позволяют инструментам работать, пока reader продолжает принимать события.</li>
+<li>Через <code>thread/start</code> указать рабочую папку, политику песочницы, профиль и список динамических инструментов с JSON Schema. Сохранить <code>threadId</code> до первого <code>turn/start</code>. Для повторного запуска вызвать <code>thread/resume</code> с тем же сохранённым профилем провайдера и доступом к хранилищу сессии. Параметры регистрации сверять со схемой закреплённой версии.</li>
+<li>Через <code>turn/start</code> передать цель стадии, правила работы, краткий перечень доступных артефактов и <code>outputSchema</code>. Содержимое больших файлов агент читает по необходимости. При новом ходе схему передавать снова. Сохранить <code>turnId</code> и сопоставлять с ним обратные запросы и терминальное событие.</li>
+<li>В <code>item/tool/call</code> валидировать имя, аргументы и полномочия попытки. Ответить на RPC с исходным ID, вернув <code>success</code> и <code>contentItems</code>. Для дубликатов повторить сохранённый ответ инструмента. Входные артефакты, ответы человека и результаты внешних инструментов передавать как данные с обозначением источника.</li>
+<li>После <code>turn/completed</code> проверить итоговый статус. При успехе разобрать финальный структурированный ответ и проверить файлы по правилам выходных портов. Завершённый ход без валидного результата получает ошибку контракта. Если координатор уже зафиксировал намерение поставить попытку на паузу, результат прерванного хода обрабатывается по сценарию ожидания.</li>
+</ol>
+<p class="refs"><a href="#src-app-server">Документация App Server</a>. Локально для Codex CLI <code>0.171.0</code> подтверждены <code>initialize</code> по stdio, экспорт схемы с <code>dynamicTools</code> в экспериментальном режиме и флаги JSONL и выходной схемы у <code>exec resume</code>. Ход с моделью, вызов инструмента и возобновление после перезапуска оставлены для интеграционного теста.</p>
+<h3>Общий каталог инструментов</h3>
+<p>Хранить в Go описания <code>name</code>, <code>description</code>, <code>inputSchema</code> и обработчики. Профиль стадии выбирает разрешённые имена. Первые кандидаты — <code>ask_human</code> с вопросом, вариантами и ссылками на материалы, <code>read_artifact</code> с ограниченным чтением по ID и опциональный <code>submit_outputs</code> для регистрации файлов-кандидатов. Идентификаторы запуска, аренда и права передаются обработчику из проверенной сессии. Поля, сгенерированные моделью, служат аргументами внутри этой области доступа.</p>
+<p><strong>MCP</strong> имеет смысл для повторного использования инструментов разными агентами. Один каталог Go можно отдать через App Server или через MCP-сервер со stdio/Streamable HTTP, а выбор закрепить в профиле. Понадобятся отдельные правила области доступа и таймаутов на сервере. Встроенные shell и файловые возможности Codex регулируются конфигурацией раннера и песочницей. Для строго ограниченного набора действий проще использовать Responses API, где приложение управляет списком функций. <a href="#src-mcp">Настройка MCP в Codex</a> · <a href="#src-mcp-go">MCP Go SDK</a> · <a href="#src-responses">Function calling</a>.</p>
+<p>Промпт и настройки раннера собирает Go. Версионируемый шаблон описывает задачу и ожидаемый результат. Профиль задаёт рабочий каталог, модель, допустимые инструменты и доступ к сети. Артефакты и репозиторий могут содержать произвольный текст, поэтому полномочия проверяются в обработчиках инструментов и на уровне раннера. Для пакетного профиля следует явно настроить разрешённую песочницу и поведение на запросах повышения прав.</p>
+</section>
+
+<section id="human">
+<h2>3. Пауза и ответ человека</h2>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Варианты участия человека">
+<table>
+<thead><tr><th scope="col">Вариант</th><th scope="col">Продолжение</th><th scope="col">Компромисс</th></tr></thead>
+<tbody>
+<tr><th scope="row">Живой RPC</th><td>Сохранить вопрос и недолго ждать ответа, затем ответить на исходный <code>item/tool/call</code> или <code>item/tool/requestUserInput</code>.</td><td>Тот же ход. Для синхронного UI. При потере процесса ожидание старого RPC теряется. Готовность встроенного механизма зависит от режима и версии Codex. <a href="#src-app-server">Запросы к клиенту</a>.</td></tr>
+<tr><th scope="row">Сохранённая пауза + новый ход</th><td><code>ask_human</code> создаёт устойчивую запись вопроса. Координатор останавливает ход. После ответа в сохранённом thread стартует новый turn с вопросом, ответом и ссылкой на workspace.</td><td>Базовый вариант для ожидания часами или днями. Возобновляется попытка, а состояние незавершённого RPC живёт только до остановки хода.</td></tr>
+<tr><th scope="row">Пауза до ответа на function call</th><td>С Responses API сохранить состояние после выдачи <code>function_call</code> и позже отправить <code>function_call_output</code> с тем же <code>call_id</code>. Учесть сохранение истории, инструкции следующего запроса и весь набор ожидающих результатов.</td><td>Сохраняется связь с исходным вызовом. Агентный цикл полностью принадлежит Go. <a href="#src-responses">Function calling и состояние диалога</a>.</td></tr>
+<tr><th scope="row">Человеческий гейт или отдельная стадия</th><td>Для ревью результата использовать существующий гейт <code>human</code>. Если вопрос заранее известен как шаг процесса, можно выделить стадию ввода с типизированным выходом для следующего агента.</td><td>Простая видимая точка ожидания. Для произвольных вопросов посреди работы подходит сохранённая пауза.</td></tr>
+</tbody>
+</table>
+</div>
+
+<figure>
+<div class="diagram">
+<h3>Долгая пауза в рамках одной попытки</h3>
+<ol class="lanes">
+<li><strong>Codex → Go</strong><span><code>ask_human</code> со сформулированным вопросом и ссылками на контекст.</span></li>
+<li><strong>Go → хранилище</strong><span>Идемпотентно записывает вопрос и намерение остановить ход, подтверждает инструменту регистрацию.</span></li>
+<li><strong>Go → Codex</strong><span>Прерывает ход, завершает активные инструменты и сохраняет workspace. Фиксирует состояние <code>waiting</code>.</span></li>
+<li><strong>Go → внешняя система</strong><span>Объявляет готовый вопрос к показу через очередь исходящих событий или запрос списка ожидающих вопросов.</span></li>
+<li><strong>Внешняя система → Go</strong><span>Доставляет <code>request_id</code> и ответ. Go атомарно сохраняет ответ и ставит работу на продолжение.</span></li>
+<li><strong>Go → Codex</strong><span>Загружает сохранённый thread и начинает новый ход с ответом. <code>attempt_id</code> и снимок входов остаются прежними.</span></li>
+</ol>
+</div>
+<figcaption>Перед подтверждением инструмента координатор сохраняет намерение остановки. Любое позднее завершение этого хода после такого решения обрабатывается как часть паузы. Новая аренда выдаётся после остановки прежнего писателя или изоляции его workspace.</figcaption>
+</figure>
+
+<h3>Внешний контракт ответа</h3>
+<pre><code>POST /human-requests/{request_id}/answer
+Idempotency-Key: &lt;delivery-id&gt;
+
+{"answer":{"choice":"read_only","comment":"На первом этапе хватит чтения"}}</code></pre>
+<p>Помимо ID вопроса приложению нужны <code>run_id</code>, <code>stage_id</code>, <code>attempt_id</code>, тип запроса (<code>clarification</code> или <code>gate_review</code>), вопрос, схема ответа, ссылки на материалы, состояние и срок ответа. Эти данные приложение берёт из собственной записи. Для ревью запись содержит <code>gate_id</code> и точный набор проверяемых ID артефактов. Внешняя система показывает вопрос и присылает ответ с идентифицированным автором. Локальный CLI может принимать тот же контракт, например <code>workflow answer REQUEST_ID --file answer.json</code>, и будить планировщик после записи.</p>
+<p>Предлагаемая семантика API — <code>202</code> после фиксации принятого ответа, повтор той же доставки возвращает прежний результат, другой ответ на закрытый вопрос даёт конфликт. Параллельные ответы разрешает одна транзакция. При инвалидировании вопрос становится недействительным, при истечении срока применяется явно заданная политика стадии. Ответ гейта идёт в <code>RecordGateResult</code>. Уточнение идёт в <code>Advance</code> исполнителя с сохранённой точкой продолжения.</p>
+<p>При потере сессии Codex можно создать новый thread из снимка попытки, сохранённых черновиков, вопроса и ответа. Это восстановление контекста с возможной потерей части истории. Для автоматических повторов инструменты с внешними эффектами должны иметь отдельный журнал вызовов. Ключ конкретного вызова защищает от повторной доставки. Защита от смыслового повтора в новом ходе требует отдельного ключа операции.</p>
+<h3>Что используется для долгих процессов</h3>
+<p><strong>Temporal</strong> предоставляет устойчивое ожидание Signals и Updates. Go Workflow может ждать решения, а вызов агента выполняется в Activity и возвращает результат или запись паузы. Temporal уместен, если нужны распределённые воркеры, таймеры, повторная доставка и автоматическое восстановление. При его внедрении нужен один владелец переходов <code>WorkflowRun</code> и идемпотентные Activity. <a href="#src-temporal">Temporal Go SDK</a>.</p>
+<p><strong>LangGraph</strong> показывает тот же паттерн через checkpointer и <code>interrupt()</code>, с ответом через <code>Command(resume=…)</code>. Узел выполняется заново с начала, поэтому побочные эффекты до точки паузы должны быть идемпотентны. В текущем Go-проекте аналог этого механизма достаточно выразить устойчивой записью ожидания и командой продолжения. <a href="#src-langgraph">LangGraph Interrupts</a>.</p>
+</section>
+
+<section id="artifacts">
+<h2>4. Как агент получает артефакты</h2>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Способы передачи артефактов">
+<table>
+<thead><tr><th scope="col">Представление</th><th scope="col">Что передавать</th><th scope="col">Особенности</th></tr></thead>
+<tbody>
+<tr><th scope="row">В prompt / типизированном input</th><td>Короткая постановка, небольшие JSON/Markdown, компактное замечание гейта.</td><td>Просто для текстовой стадии и удалённого агента. Задать лимит размера и обозначать границы недоверенного содержимого.</td></tr>
+<tr><th scope="row">Файлы + манифест</th><td>Документы, diff, отчёты и отдельный Git worktree для кода. Манифест описывает, где искать входы и куда писать выходы.</td><td>Базовый способ для Codex. Размер контекста зависит от реально прочитанного. Папка активной попытки переживает ожидание либо восстанавливается из сохранённого снимка.</td></tr>
+<tr><th scope="row">Чтение по ID через инструмент</th><td>Большие журналы и документы, постраничное или порционное чтение, артефакты внешнего хранилища.</td><td>Подходит для удалённых воркеров. Запрос проверяется по списку входов попытки. Можно использовать MCP tools или resources после проверки поддержки discovery/read у конкретного клиента. <a href="#src-resources">MCP Resources</a>.</td></tr>
+<tr><th scope="row">Нативное вложение</th><td>Например, изображение в поддерживаемом входном формате. Для API-интеграции возможны файлы или ссылки в поддерживаемом провайдером виде.</td><td>Зависит от поверхности, формата, лимитов и политики хранения. Адаптер явно объявляет поддержку. <a href="#src-exec">CLI</a> · <a href="#src-api-files">File inputs</a>.</td></tr>
+</tbody>
+</table>
+</div>
+<h3>Манифест и импорт выходов</h3>
+<pre><code>{
+  "attempt_id": "design-02",
+  "inputs": {"task": {"id": "a1", "spec": "task", "path": "inputs/task.md"}},
+  "previous_outputs": {"architecture": {"id": "a2", "path": "previous/architecture.md"}},
+  "feedback": [{"kind": "gate_result", "id": "gr1", "path": "feedback/gr1.md"}],
+  "outputs": {"architecture": {"spec": "architecture", "path": "outputs/architecture.md"}}
+}</code></pre>
+<p>Один формат финального ответа пригодится обоим локальным адаптерам. Для фиксированных путей достаточно <code>{"status":"completed","summary":"План сохранён","question":null}</code>. Пакетный профиль с вопросами допускает <code>status = "needs_input"</code> и типизированный объект <code>question</code>. Координатор проверяет согласованность полей и используемый профиль, после чего импортирует назначенные выходы или создаёт запрос человеку. Полный текст документов остаётся в файлах.</p>
+<ul>
+<li><strong>Подготовить.</strong> Разрешить входы и <code>PreviousOutputs</code> по ID, развернуть выбранные <code>Feedback.GateResults</code> из истории, сформировать манифест и короткий промпт. Смонтировать входы и предыдущие версии для чтения при возможности. Для кодовой стадии фиксировать базовый Git commit и исходное состояние worktree. Для разных попыток выделять разные рабочие каталоги.</li>
+<li><strong>Собрать.</strong> После подтверждённого завершения забрать только объявленные порты из назначенных путей или проверенного списка кандидатов. Дождаться прекращения записей, сверить тип, размер и структуру. Импортер принимает обычные файлы в выделенном корне и отклоняет выход за его пределы и symlink. Для <code>diff</code> координатор может сам собрать изменения относительно базы с явным правилом для новых файлов. Гейт затем воспроизводит проверку из базы и сохранённого diff или проверяет конкретный commit.</li>
+<li><strong>Зафиксировать.</strong> Назначить новые ID артефактов и сохранить содержимое неизменяемо. Для MVP подойдёт встроенный текст либо blob с ключом по SHA-256, размером и типом. Для локального blob-хранилища запись идёт во временный файл с атомарной публикацией. После сохранения содержимого одна транзакция публикует весь набор ссылок через <code>SubmitOutputs</code> и ставит гейты в очередь. Повтор доставки маркером операции возвращает прежние ID. Бесхозные blobs после сбоя можно удалить по политике сборки мусора.</li>
+</ul>
+<figure>
+<div class="diagram">
+<h3>Одна версия артефакта для гейтов и потребителей</h3>
+<ol class="flow">
+<li><span class="node"><strong>Хранилище</strong><small>Входные ID → содержимое</small></span></li>
+<li><span class="node"><strong>Workspace</strong><small>Входы, предыдущие версии и черновики</small></span></li>
+<li><span class="node"><strong>Импорт</strong><small>Проверка портов, типизация и хеш</small></span></li>
+<li><span class="node"><strong>SubmitOutputs</strong><small>Новые ID → гейты → принятые входы</small></span></li>
+</ol>
+</div>
+<figcaption>Манифест описывает проекцию данных в workspace. Гейт читает сохранённую версию и возвращает те же ID в <code>GateResult.ArtifactIDs</code>.</figcaption>
+</figure>
+<p>Существующее поле <code>Artifact.Content string</code> достаточно для MVP с текстом. Для больших или двоичных данных предлагается добавить типизированную ссылку на содержимое с поддержкой чтения старых значений <code>Content</code>. <code>ArtifactID</code> обозначает версию в домене, digest позволяет дедуплицировать байты. Изменяемый путь в worktree используется на этапе подготовки, а для снимков сохраняется устойчивый blob, patch с базой или commit, доступный проверяющему воркеру.</p>
+</section>
+
+<section id="contract">
+<h2>Изменения в Go</h2>
+<h3>Минимальный шаг и целевой контракт</h3>
+<p>Для прогона CLI оставить текущий <code>StageExecutor</code>, передав декоратору resolver входов и импортёр. При добавлении устойчивой паузы заменить синхронную форму операцией ограниченного шага. Вся семантика паузы, результата и продолжения выражается в возвращаемых данных. Домен получает прежние <code>SubmitOutputs</code>, <code>FailAttempt</code> и <code>RecordGateResult</code>.</p>
+<pre><code>type StageExecutor interface {
+    Advance(ctx context.Context, req ExecutionRequest) (ExecutionOutcome, error)
+}
+
+type ExecutionRequest struct {
+    RunID      identity.WorkflowRunID
+    Attempt    run.StageAttempt
+    Profile    AgentProfileSnapshot
+    Lease      ExecutionLease
+    Workspace  WorkspaceRef
+    Checkpoint *ExecutorCheckpoint // nil на первом ходе
+    Answer     *HumanAnswer        // nil при запуске без ответа
+}
+
+type ExecutionOutcome struct {
+    Completed *CompletedOutputs // проверенные кандидаты на публикацию
+    Suspended *SuspendedExecution // вопрос и сохранённая точка продолжения
+}</code></pre>
+<p>Это эскиз прикладного интерфейса. <code>WorkspaceRef</code> указывает на подготовленный манифест с разрешёнными входами и привязками выходов. При <code>err == nil</code> заполнен ровно один вариант. <code>CompletedOutputs</code> содержит карту по портам. В <code>SuspendedExecution</code> входят сохранённый ID вопроса и <code>ExecutorCheckpoint</code> с идентификатором адаптера, версией формата и его непрозрачным состоянием. Для Codex это идентификаторы сессии и сохранённого workspace. Исполнитель возвращает техническую ошибку отдельно. Координатор решает, повторить доставку, восстановить текущую работу или завершить попытку через <code>FailAttempt</code>.</p>
+<p>Адаптер получает при создании узкий интерфейс к прикладному журналу и каталогу инструментов. Он записывает идентификаторы сессии и намерение остановить ход до возврата из <code>Advance</code>. Запись привязана к аренде. Восстановление ориентируется на неё, если процесс упал между сохранением вопроса и возвратом <code>Suspended</code>. Записи домена при этом меняет только координатор.</p>
+<p>У каждого адаптера своя реализация <code>Advance</code>. Возможности для валидации профиля можно описать как <code>custom_tools</code>, <code>resumable_session</code>, <code>file_workspace</code> и <code>structured_output</code>. Привязку стадии к профилю агента стоит добавить в конфигурацию. Версию профиля, промпта и набора инструментов фиксировать при старте попытки. Если изменение профиля должно инвалидировать результаты, его версию нужно включить в fingerprint стадии. Идентификаторы RPC и сессий остаются в прикладном слое.</p>
+<h3>Состояние и планирование</h3>
+<figure>
+<div class="diagram">
+<h3>Переходы при выполнении и ожидании</h3>
+<ol class="lanes">
+<li><strong>Успех</strong><span><code>queued</code> → <code>active</code> → <code>SubmitOutputs</code> → <code>checking</code> → принятые выходы.</span></li>
+<li><strong>Уточнение</strong><span><code>active</code> → <code>pausing</code> → <code>waiting</code> → <code>answer_ready</code> → <code>active</code> с новым ходом.</span></li>
+<li><strong>Доработка</strong><span><code>checking</code> → <code>rejected</code> → новая попытка по правилам домена и с обратной связью.</span></li>
+<li><strong>Возврат</strong><span><code>Revisit</code> или изменение определения → <code>invalidated</code> → отзыв аренды и закрытие ожидающих запросов.</span></li>
+</ol>
+</div>
+<figcaption>Для стадии без гейтов домен принимает выходы сразу при <code>SubmitOutputs</code>.</figcaption>
+</figure>
+<ul>
+<li><strong>У домена</strong> остаётся <code>StageAttempt.running</code> до публикации или отказа. Рядом хранится состояние исполнения с фазами <code>queued</code>, <code>active</code>, <code>pausing</code>, <code>waiting</code> и <code>answer_ready</code>. Это позволяет паркингу сохранить ту же попытку и не расходовать <code>AttemptLimit</code>. Статус для UI берётся из обеих записей. Если ожидание станет частью правил workflow, можно добавить фазу в домен и обновить готовность и инвалидирование.</li>
+<li><strong>У координатора</strong> появляется операция <code>Tick</code> или <code>RunUntilIdle</code> с ограниченным бюджетом работы. Она ищет готовые стадии, продолжения и гейты, а после каждого сохранённого перехода пересчитывает готовность. Ожидание одной стадии оставляет другие ветки доступными. Ветку гейта выбирают по текущей попытке, ID гейта и набору артефактов. Для <code>pending</code> ждут решение, техническую ошибку проверки можно повторить над теми же выходами, отклонение требует доменной доработки.</li>
+<li><strong>У хранилища</strong> нужна атомарная операция обновления запуска и прикладных записей. Для локальной версии подойдёт SQLite со снимком <code>WorkflowRun</code>, таблицами исполнений, вопросов и заданий. Транзакции короткие. Агент и внешние вызовы работают между ними. При старте резервируются попытка и задание. При завершении повторно проверяются актуальность и токен аренды, затем фиксируются результат и следующая работа. С внешней очередью это можно сделать через transactional outbox. Локальная команда может искать готовую работу в той же базе.</li>
+</ul>
+<details open>
+<summary>Разные уровни повторов</summary>
+<p>Повтор доставки ответа или результата не создаёт новую работу. Продолжение после вопроса создаёт новый ход агента внутри той же попытки. Новая попытка нужна, когда домен требует доработки или предыдущая завершилась ошибкой, принятой как окончательная. Бюджет ходов, срок работы и лимит технических повторов задаются отдельно от <code>AttemptLimit</code>.</p>
+</details>
+</section>
+
+<section id="walkthrough">
+<h2>Разбор реализации на одном запуске</h2>
+<p>Возьмём <code>development.yaml</code>. На вход <code>task</code> приходит постановка «Добавить экспорт отчёта». Стадия <code>design</code> готовит архитектуру. По ходу работы Codex спрашивает, какие форматы нужны в первой версии. После ответа он завершает документ, человек проверяет выбранную версию документа, а <code>implement</code> готовит diff и проходит <code>go test ./...</code>. В примере <code>design-01</code> — ID попытки, <code>thr_design</code> — ID диалога Codex, <code>turn_1</code> и <code>turn_2</code> — два хода этой попытки. <a href="../examples/development.yaml">Конфигурация development</a>.</p>
+<p>Фрагменты ниже описывают будущую реализацию. Вызовы <code>StartAttempt</code>, <code>SubmitOutputs</code> и <code>RecordGateResult</code> используют существующее API домена. Типы хранилища, воркера и RPC-клиента показаны через их контракты. У фрагментов опущены импорты и код инфраструктуры.</p>
+<p class="refs"><a href="#walk-start">Попытка</a> · <a href="#walk-workspace">Workspace</a> · <a href="#walk-rpc">JSON-RPC</a> · <a href="#walk-tool">Инструмент и пауза</a> · <a href="#walk-resume">Ответ и продолжение</a> · <a href="#walk-outputs">Публикация</a> · <a href="#walk-gates">Гейты</a> · <a href="#walk-test">Тесты</a></p>
+
+<h3 id="walk-start">1. Сохранить попытку и выдать работу</h3>
+<p>В текущем коде <code>Execute</code> получает список готовых стадий и обходит его. Следующая стадия может стать готовой в ходе этого обхода, например после принятия архитектуры. Поэтому планировщик после каждого изменения запуска заново спрашивает <code>ReadyStages</code>. Чтобы несколько вызовов планировщика могли работать с одной базой, чтение актуального запуска, создание попытки и запись задания выполняются под одной транзакцией. <a href="../internal/app/execution.go">Текущий координатор</a> · <a href="../internal/domain/run/workflow_run_readiness.go">Готовность стадий</a>.</p>
+<pre><code class="language-go">func queueAttempt(
+    tx RunTx, w *workflow.Workflow, r *run.WorkflowRun,
+    stageID identity.StageID, attemptID identity.StageAttemptID,
+    profile AgentProfileSnapshot,
+) error {
+    attempt, err := r.StartAttempt(w, stageID, attemptID)
+    if err != nil {
+        return err
+    }
+    if err := tx.SaveRun(r); err != nil {
+        return err
+    }
+    return tx.InsertExecution(Execution{
+        RunID: r.ID, StageID: stageID, AttemptID: attempt.ID,
+        Profile: profile, Phase: PhaseQueued,
+    })
+}</code></pre>
+<p><code>RunTx</code> — прикладная обёртка над транзакцией. Она сохраняет агрегат и задание в одной базе. У прикладной записи уникальный ключ <code>(run_id, attempt_id)</code>. Рабочий процесс забирает задание, устанавливая <code>active</code>, срок аренды и новый токен владения. Он передаёт токен в <code>ExecutionRequest.Lease</code>. Каждая последующая запись состояния с этим токеном сверяет, что попытка по-прежнему текущая и право записи ещё действует. При локальном первом запуске можно использовать одного воркера и ту же модель переходов.</p>
+<p>Например, для стадии <code>design</code> выбираем профиль <code>design-codex@1</code> с адаптером <code>codex-app-server</code> и инструментом <code>ask_human</code>. В задании сохраняем уже разрешённый профиль. Воркер выбирает реализацию из реестра исполнителей по имени адаптера. После паузы та же запись выдаёт прежние версии промпта, настроек и определения инструментов. Если обязательная возможность профиля отсутствует у адаптера, ошибка видна при проверке конфигурации перед запуском.</p>
+<p>Вызов <code>Advance</code> выполняется между транзакциями. Подготовленный запрос уже содержит снимок попытки, ссылку на workspace, профиль и аренду. Воркеры, вызванные из CLI или фоновым сервисом, используют одну и ту же точку входа.</p>
+<pre><code class="language-go">func (w *Worker) runStep(ctx context.Context, req ExecutionRequest) error {
+    executor, stepErr := w.executors.Resolve(req.Profile)
+    var outcome ExecutionOutcome
+    if stepErr == nil {
+        outcome, stepErr = executor.Advance(ctx, req)
+    }
+
+    saveCtx, cancel := context.WithTimeout(
+        context.WithoutCancel(ctx), 5*time.Second,
+    )
+    defer cancel()
+    return w.recordStep(saveCtx, req.Lease, outcome, stepErr)
+}</code></pre>
+<p><code>recordStep</code> заново загружает состояние и выбирает переход. <code>Completed</code> передаёт подготовленные выходы в <code>commitOutputs</code>, <code>Suspended</code> подтверждает остановку и выставляет <code>waiting</code>, ошибка обрабатывается по политике повторов или через <code>FailAttempt</code>. Для сохранения исхода есть короткий отдельный срок, в том числе когда <code>ctx</code> уже отменён. Право на публикацию по-прежнему определяется актуальной арендой и состоянием запуска.</p>
+
+<h3 id="walk-workspace">2. Подготовить рабочую директорию и задание агенту</h3>
+<p>Воркер загружает снимок <code>StageAttempt</code> и разрешает <code>Inputs["task"]</code> в содержимое артефакта, например <code>task-01</code>. Затем адаптер workspace предоставляет агенту локальные пути. Здесь Git worktree нужен стадии <code>implement</code>. Для <code>design</code> достаточно каталога с входным Markdown, манифестом и назначенным путём результата.</p>
+<pre><code>design-01/
+  manifest.json
+  inputs/task.md
+  outputs/
+    architecture.md     # появится после работы агента
+</code></pre>
+<p>При доработке в этом же формате появятся <code>previous/architecture.md</code> и <code>feedback/</code>. Входы берём по зафиксированным ID. Для замечаний из <code>Feedback.GateResults</code> разрешаем ссылки на результаты проверок в сохранённой истории. При повторе хода после вопроса открываем тот же workspace и добавляем ответ в контекст продолжения. Пример первого промпта можно хранить шаблоном.</p>
+<pre><code>Подготовь архитектуру экспорта отчёта. Входы и выходы описаны в manifest.json.
+Прочитай inputs/task.md. Если неопределённость меняет контракт продукта,
+вызови ask_human с одним конкретным вопросом.
+Сохрани готовую архитектуру в outputs/architecture.md.
+В финальном ответе верни статус выполнения и краткое резюме.</code></pre>
+<p>В промпте каждая инструкция имеет проверяемое назначение. Пути выдаёт координатор. Тулы приходят из профиля. Статус в финальном сообщении определяет ветку обработки. Сам документ после завершения берётся из файла. Для первого прототипа тот же вход можно подать в <code>codex exec</code>. Здесь каталоги уже созданы, а схема и файл финального ответа находятся в рабочей области, доступной координатору.</p>
+<pre><code class="language-sh">codex exec --cd "$attempt_workspace" --skip-git-repo-check --sandbox workspace-write \
+  --json --output-schema "$stage_output_schema" \
+  --output-last-message "$stage_final_message" - &lt; "$stage_prompt"</code></pre>
+<p>В Go аргументы передаются в <code>exec.CommandContext</code> отдельными строками, промпт передаётся через <code>Stdin</code>. Координатор читает события и stderr раздельно, дожидается <code>Wait</code>, проверяет терминальное событие, затем разбирает файл финального ответа. В этом первом варианте архитектуру можно прогнать без уточнения или разрешить <code>needs_input</code> как отдельный вариант схемы пакетного адаптера. <a href="#src-exec">Codex CLI</a> · <a href="#src-go-exec">Go os/exec</a>.</p>
+
+<h3 id="walk-rpc">3. Запустить App Server и связать события с ходом</h3>
+<p>Для App Server обвязка Go держит дочерний процесс на время активного шага <code>Advance</code>. В начале клиент делает handshake, поднимает диалог и передаёт схему инструмента. Ниже сгенерированные для примера ID и сокращённый вход. Каждая строка — отдельное сообщение. В примере поля конфигурации и политики задаются при запуске из профиля, а схемы показаны прямо в вызове.</p>
+<pre><code class="language-jsonl">{"id":1,"method":"initialize","params":{"clientInfo":{"name":"ai_workflow","version":"0.1.0"},"capabilities":{"experimentalApi":true}}}
+{"method":"initialized"}
+{"id":2,"method":"thread/start","params":{"cwd":"/work/design-01","ephemeral":false,"dynamicTools":[{"type":"function","name":"ask_human","description":"Запросить уточнение у человека и дождаться нового хода","inputSchema":{"type":"object","properties":{"question":{"type":"string"},"choices":{"type":"array","items":{"type":"string"}}},"required":["question","choices"],"additionalProperties":false}}]}}
+{"id":3,"method":"turn/start","params":{"threadId":"thr_design","input":[{"type":"text","text":"Подготовь архитектуру по manifest.json"}],"outputSchema":{"type":"object","properties":{"status":{"type":"string","enum":["completed"]},"summary":{"type":"string"}},"required":["status","summary"],"additionalProperties":false}}}</code></pre>
+<p>После <code>initialize</code> дожидаемся ответа перед <code>initialized</code>. Между <code>thread/start</code> и <code>turn/start</code> сохраняем полученный <code>threadId</code>. В момент запуска хода подписка на события уже активна. Адаптер сохраняет <code>turnId</code> и связывает с ним терминальные уведомления и обратные запросы. Если событие обгонит ответ на <code>turn/start</code>, транспорт временно удерживает его до сопоставления по <code>threadId</code> и <code>turnId</code>. Для первой реализации удобно ограничить один дочерний процесс одной активной попыткой.</p>
+<p>Транспортный reader различает ответы по <code>id</code>, уведомления по <code>method</code> без <code>id</code> и встречные вызовы по сочетанию <code>method</code> и <code>id</code>. Ответы направляются в реестр ожидающих запросов, а обработчики вызовов выполняются отдельно от reader. Иначе вызов <code>turn/interrupt</code> внутри обработчика может ждать ответ, который заблокированный reader не прочитает. Все JSONL-записи сериализует один writer. Для протокола полезен лимит размера строки с явной ошибкой при превышении и фиксированной политикой для неизвестных серверных запросов. <a href="#src-app-server">Протокол App Server</a>.</p>
+
+<h3 id="walk-tool">4. Обработать инструмент и зафиксировать паузу</h3>
+<p>Пусть Codex выясняет, следует ли поддержать CSV и JSON сразу. Сервер отправляет обратный RPC. <code>id</code> коррелирует ответ транспорта, а <code>callId</code> нужен журналу прикладных операций. Успешный ответ сообщает, что вопрос зарегистрирован и воркер завершает текущий ход.</p>
+<pre><code class="language-jsonl">{"id":40,"method":"item/tool/call","params":{"threadId":"thr_design","turnId":"turn_1","callId":"call_format","tool":"ask_human","arguments":{"question":"Какие форматы экспорта нужны в первой версии?","choices":["Только CSV","CSV и JSON"]}}}
+{"id":40,"result":{"success":true,"contentItems":[{"type":"inputText","text":"Вопрос hq-17 зарегистрирован. Ответ поступит в новом ходе."}]}}
+{"id":5,"method":"turn/interrupt","params":{"threadId":"thr_design","turnId":"turn_1"}}</code></pre>
+<p>Привязку к запуску берём из текущей сессии воркера. <code>ToolCall</code> содержит идентификаторы транспорта и сырые аргументы. Направлять выполнение <code>ask_human</code> удобно в Go-обработчик, зарегистрированный вместе со схемой инструмента.</p>
+<pre><code class="language-go">func (a *CodexAdapter) askHuman(
+    ctx context.Context, exec ActiveExecution, call ToolCall,
+) (ToolResult, error) {
+    if err := exec.CheckCall(call); err != nil {
+        return ToolResult{}, err
+    }
+    args, err := decodeQuestion(call.Arguments)
+    if err != nil {
+        return ToolResult{}, err
+    }
+    questionID, err := a.journal.BeginPause(
+        ctx, exec.Lease, call.TurnID, call.CallID, args,
+    )
+    if err != nil {
+        return ToolResult{}, err
+    }
+
+    return ToolResult{
+        Text: fmt.Sprintf("Вопрос %s зарегистрирован", questionID),
+        PauseAfterReply: true,
+    }, nil
+}</code></pre>
+<p><code>CheckCall</code> сверяет имя разрешённого инструмента и идентификаторы хода. <code>decodeQuestion</code> проверяет текст, допустимые размеры и уникальность вариантов. <code>BeginPause</code> в одной транзакции проверяет аренду, записывает вопрос с уникальным ключом <code>(attempt_id, turn_id, call_id)</code> и переводит исполнение в <code>pausing</code>. Повтор того же вызова возвращает прежний ID, а второй независимый вопрос в уже останавливаемом ходе получает ответ о текущей паузе. Именно эта запись определяет приоритет, если одновременно поступит успешное завершение хода.</p>
+<p>RPC-обвязка отправляет ответ инструменту, а затем просит Codex остановиться. После терминального события и остановки писателей в рабочей области воркер сохраняет доступный для восстановления workspace и возвращает <code>Suspended</code>. При фиксации результата шага координатор переводит запись в <code>waiting</code> и публикует вопрос для внешнего интерфейса. Если процесс упал после <code>BeginPause</code>, сохранённый <code>pausing</code> подсказывает следующему воркеру завершить остановку и выставить ожидание. Завершение хода само по себе в этом состоянии выходы не публикует.</p>
+<p>Ту же процедуру остановки можно вызвать по отмене <code>ctx</code>. Для RPC завершения нужен собственный короткий контекст, иначе транспорт сразу отклонит запрос по истёкшему сроку рабочего хода. Псевдоним <code>InterruptAndWait</code> ниже означает отправку <code>turn/interrupt</code> и ожидание терминального события или подтверждения, что ход уже закончен.</p>
+<pre><code class="language-go">func stopOwnedTurn(ctx context.Context, client *Client, turn TurnRef) error {
+    stopCtx, cancel := context.WithTimeout(
+        context.WithoutCancel(ctx), 5*time.Second,
+    )
+    defer cancel()
+
+    if err := client.InterruptAndWait(stopCtx, turn); err != nil {
+        return client.KillOwnedProcessAndWait()
+    }
+    return nil
+}</code></pre>
+<p>Пять секунд в примере — бюджет остановки дочернего хода. <code>KillOwnedProcessAndWait</code> работает с принадлежащим воркеру процессом и его окружением. Если изоляция предыдущего писателя пока не подтверждена, вопрос остаётся в <code>pausing</code>, а workspace не выдаётся другому ходу. Обычное завершение по вопросу сохраняет попытку. Явная отмена запуска отзывает право публикации и фиксирует отмену в прикладном состоянии. Ошибка транспорта обрабатывается по политике технических повторов. <a href="#src-app-server">Прерывание хода</a> · <a href="#src-go-exec">Завершение дочернего процесса</a>.</p>
+
+<h3 id="walk-resume">5. Принять ответ, даже если воркер остановлен</h3>
+<p>Внешняя система показывает вопрос <code>hq-17</code>. Пользователь выбирает «Только CSV». HTTP-обработчик или CLI проверяет полномочия автора и сохраняет решение в базе. HTTP-запрос в этом месте заканчивается. Если обработчик живёт в отдельном сервисе, он будит воркер после commit. Если работу запускает CLI, он может вызвать планировщик после фиксации ответа.</p>
+<pre><code class="language-go">func (s *Service) answerQuestion(
+    ctx context.Context, principal Principal, cmd AnswerCommand,
+) error {
+    return s.store.InTx(ctx, func(tx RunTx) error {
+        question, err := tx.LoadQuestion(cmd.RequestID)
+        if err != nil {
+            return err
+        }
+        if err := s.authorizeAnswer(principal, question); err != nil {
+            return err
+        }
+        return tx.AcceptAnswerAndSchedule(question, cmd)
+    })
+}</code></pre>
+<p><code>AcceptAnswerAndSchedule</code> сначала проверяет предыдущее получение того же ключа доставки из этого источника и совпадение содержимого. Затем для нового ответа проверяет срок, схему и актуальность попытки, записывает ответ и переводит исполнение из <code>waiting</code> в <code>answer_ready</code>. В той же транзакции создаёт доступную работу для этой записи. Тот же ключ с иным содержимым получает конфликт. Если результатом доставки уже было принятие, повтор подтверждается даже после того, как следующий ход обработал ответ.</p>
+<p>Воркер берёт <code>answer_ready</code> под новой арендой, загружает сохранённый профиль, workspace и ответ. <code>StartAttempt</code> здесь вообще не вызывается. Для Codex новый процесс инициализирует stdio и восстанавливает <code>thr_design</code> из того же хранилища истории. Затем запускается <code>turn_2</code> с прежней схемой результата. Ниже опущена инициализация транспорта, а в запуске хода показаны только данные продолжения.</p>
+<pre><code class="language-jsonl">{"id":2,"method":"thread/resume","params":{"threadId":"thr_design","excludeTurns":true}}
+{"id":3,"method":"turn/start","params":{"threadId":"thr_design","input":[{"type":"text","text":"Продолжи попытку design-01 по manifest.json. Уточнение hq-17. Вопрос: какие форматы нужны в первой версии? Ответ пользователя: только CSV. Заверши архитектуру в outputs/architecture.md."}],"outputSchema":{"type":"object","properties":{"status":{"type":"string","enum":["completed"]},"summary":{"type":"string"}},"required":["status","summary"],"additionalProperties":false}}}</code></pre>
+<p>Ответ остаётся в журнале до фиксации результата шага. Если воркер потерял соединение сразу после <code>turn/start</code>, сервер мог принять запрос. Сначала проверяем сохранённую историю и статус сессии. По одному таймауту автоматически повторять запуск опасно: можно получить второй активный ход или повторить внешнее действие. В локальной версии проще завершить старого писателя и восстановиться из проверяемого workspace. Если выполнение внешнего действия осталось неопределённым, сохраняем эту неопределённость и ждём её разрешения. <a href="#src-app-server">Хранение и возобновление thread</a>.</p>
+
+<h3 id="walk-outputs">6. Импортировать полный набор выходов</h3>
+<p>Адаптер накапливает завершённые сообщения агента для текущего хода. После <code>turn/completed</code> для <code>turn_2</code> он проверяет терминальный статус и разбирает итоговый ответ по схеме. При успехе импортёр получает ожидаемые порты из <code>Attempt.Definition.Outputs</code>. Для <code>architecture</code> он берёт назначенный в манифесте файл и читает его после остановки записей в workspace. Для Markdown в MVP можно сохранить текст в текущем поле <code>Artifact.Content</code>.</p>
+<pre><code class="language-go">func importMarkdown(
+    workspace WorkspaceRef, path string,
+    id identity.ArtifactID, spec artifact.ArtifactSpec,
+) (artifact.Artifact, error) {
+    data, err := workspace.ReadRegularOutput(path, 1&lt;&lt;20)
+    if err != nil {
+        return artifact.Artifact{}, err
+    }
+    if !utf8.Valid(data) || len(bytes.TrimSpace(data)) == 0 {
+        return artifact.Artifact{}, errors.New("expected non-empty UTF-8 Markdown")
+    }
+    return artifact.Artifact{ID: id, ArtifactSpecID: spec.ID, Content: string(data)}, nil
+}</code></pre>
+<p>Импортёр выбирает функцию по <code>spec.Type</code>, а путь — из подготовленного Go манифеста. <code>ReadRegularOutput</code> открывает файл относительно корня выходов, проверяет границы пути, тип файла и лимит байтов. Для отдельного blob-хранилища сначала сохраняются байты, затем публикуется набор ссылок транзакцией. Допустимый промежуточный исход сбоя — blob без ссылки из запуска.</p>
+<pre><code class="language-go">func commitOutputs(
+    tx RunTx, w *workflow.Workflow, r *run.WorkflowRun,
+    lease ExecutionLease, outputs map[identity.PortName]artifact.Artifact,
+) error {
+    if err := tx.RequireCurrentExecution(r, lease, PhaseActive); err != nil {
+        return err
+    }
+    if err := r.SubmitOutputs(w, lease.StageID, lease.AttemptID, outputs); err != nil {
+        return err
+    }
+    if err := tx.SaveRun(r); err != nil {
+        return err
+    }
+    if err := tx.MarkExecutionDone(lease); err != nil {
+        return err
+    }
+    return tx.ScheduleReplan(r.ID)
+}</code></pre>
+<p>Координатор выполняет этот фрагмент в транзакции с повторной загрузкой агрегата. Проверка текущего исполнения требует <code>active</code>; поэтому результат старого воркера и результат хода, уже переводимого в паузу, не проходят. <code>SubmitOutputs</code> проверяет, что ровно все выходные порты присутствуют, спецификации совпадают и каждый ID новый. Предварительно импортированное содержимое может пережить откат транзакции: это безопасный для сборки мусора blob. Для повтора commit нужен сохранённый результат операции или проверка существующей фиксации по ID шага, чтобы вернуть те же выходы. <a href="../internal/domain/run/workflow_run_outputs.go">Проверки выходов и provenance</a>.</p>
+
+<h3 id="walk-gates">7. Проверить сохранённую версию и запустить следующую стадию</h3>
+<p>Теперь <code>design-01</code> в <code>checking</code>. Координатор читает из снимка определение <code>architecture_review</code>, переводит его <code>OutputPorts</code> в <code>ArtifactIDs</code> и загружает именно эти версии. Человеку приходит отдельный запрос на ревью документа <code>architecture-01</code>. Его статус можно отразить результатом <code>pending</code>. После ответа координатор добавляет новое решение с отдельным ID, взяв проверяемые артефакты из сохранённого запроса.</p>
+<pre><code class="language-go">result := run.GateResult{
+    ID:          "review-02",
+    GateID:      "architecture_review",
+    Status:      run.GateStatusApproved,
+    ArtifactIDs: []identity.ArtifactID{"architecture-01"},
+    Content:     "Согласовано для первой версии с CSV.",
+}
+if err := r.RecordGateResult(w, "design", "design-01", result); err != nil {
+    return err
+}
+// В той же транзакции сохранить запуск и запланировать пересчёт.</code></pre>
+<p>Теперь <code>ReadyStages</code> вернёт <code>implement</code>. Она создаст собственную попытку, получит принятый документ и подготовит diff от зафиксированной базы. Для <code>tests</code> координатор вызывает существующий интерфейс <code>GateExecutor.Execute(ctx, gate, artifacts)</code> с сохранённым diff. Реализация командного гейта разворачивает diff в отдельном рабочем дереве, там запускает <code>go test ./...</code> и возвращает решение с ID проверенной версии. Таймаут или невозможность подготовить рабочую среду дают техническую ошибку проверки. Запустившийся тестовый набор с провалившимися тестами даёт решение об отклонении согласно политике командного гейта. При отклонении следующий <code>StartAttempt</code> получит прежний diff в <code>PreviousOutputs</code> и замечание в <code>Feedback</code>. При одобрении текущий <code>changes</code> становится выходом workflow. <a href="../internal/app/gate_executor.go">Контракт гейта</a> · <a href="../internal/domain/run/workflow_run_gate_results.go">Переходы при проверке</a>.</p>
+
+<h3 id="walk-test">8. Проверить стыки по отдельности</h3>
+<p>Сначала полезен подставной <code>StageExecutor</code>, который возвращает управляемую последовательность исходов. Один и тот же тест может перезапустить сервис между первым и вторым шагом. Для проверки транспорта отдельный подставной App Server играет ответы и уведомления из подготовленного JSONL. Так можно проверить порядок и ошибки без запуска модели. Реальный Codex нужен для проверки того, что модель получает схему инструмента, вызывает его, возвращает структурированный результат и продолжает сохранённый thread.</p>
+<pre><code>1. Tick создаёт design-01 и сохраняет исполнение.
+2. Подставной агент регистрирует hq-17 и возвращает Suspended.
+3. Воркер останавливается. Сервис поднимается с тем же хранилищем.
+4. Две доставки одного ответа создают одну работу на продолжение.
+5. Advance получает design-01 и ответ. В домене всё ещё одна попытка design.
+6. Выход architecture-01 публикуется. implement ещё не готов.
+7. Одобрение architecture-01 делает implement готовой.
+8. Отдельный тест выполняет Revisit перед поздним ответом или commit.
+   Старый вопрос закрыт. Поздний результат не меняет текущие выходы.</code></pre>
+<p>Этот сценарий разделяет самые важные проверки. Домен решает, какой выход актуален. Хранилище гарантирует устойчивый переход и повторную доставку. Адаптер гарантирует корректное управление процессом, перевод событий Codex и остановку. При подключении другого агента меняется последний участок и набор поддерживаемых возможностей, а тест с подставным исполнителем продолжает проверять тот же рабочий процесс.</p>
+</section>
+
+<section id="delivery">
+<h2>Порядок реализации</h2>
+<ol>
+<li><strong>Проверить текущий workflow от входа до гейта.</strong> Файловый манифест, изолированный рабочий каталог, <code>codex exec</code> с JSONL и схемой ответа. Довести координатор до вызова гейтов и пересчёта готовых стадий. На <code>examples/development.yaml</code> проверить <code>task → architecture → human review → changes → tests</code>. <a href="../examples/development.yaml">Пример development</a>.</li>
+<li><strong>Подключить App Server как основной адаптер.</strong> Закрепить версию бинарника, экспортировать JSON Schema для тестов протокола и проверить с реальной моделью один вызов инструмента, финальный ответ по схеме, отмену зависшего хода и <code>thread/resume</code> после перезапуска. CLI-адаптер пригоден для профилей с пакетной обработкой.</li>
+<li><strong>Добавить устойчивый ответ человека.</strong> Сохранённые исполнения и вопросы, команда или endpoint приёма ответа, остановка и восстановление тем же <code>attempt_id</code>. В качестве первого адаптера внешней инфраструктуры достаточно чтения очереди вопросов и отправки типизированного ответа.</li>
+<li><strong>Проверить сбои и совместимость.</strong> Использовать подставной процесс для EOF до терминального события, таймаутов и дубликатов. Прогнать остановку после сохранения вопроса, но до прерывания, рестарт с готовым ответом, потерю аренды, поздний ответ после <code>Revisit</code>, сбой между записью blob и публикацией ссылок. Проверить второй простой исполнитель с тем же контрактом стадий.</li>
+</ol>
+<div class="note"><p><strong>Критерий первого релиза с паузой.</strong> Агент запрашивает уточнение о проекте. Go и Codex завершаются, человек позже отвечает из внешней системы. Новый воркер восстанавливает ту же попытку, публикует ровно один набор выходов, проводит обязательные гейты и запускает следующую доступную стадию.</p></div>
+</section>
+
+<section id="sources">
+<h2>Источники</h2>
+<ul>
+<li id="src-app-server">OpenAI. Двунаправленный протокол, сохранение сессий, инструменты, терминальные события и отмена. <a href="https://learn.chatgpt.com/docs/app-server">Codex App Server</a>.</li>
+<li id="src-exec">OpenAI. Неинтерактивный режим, JSONL, финальный ответ по схеме и возобновление. <a href="https://learn.chatgpt.com/docs/non-interactive-mode">Non-interactive mode</a>.</li>
+<li id="src-cloud">OpenAI. Управляемые рабочие среды и запуск задач. <a href="https://learn.chatgpt.com/docs/environments/cloud-environments">Codex Cloud environments</a>.</li>
+<li id="src-sdk">OpenAI. Поддерживаемые языки и интерфейсы официальных библиотек. <a href="https://learn.chatgpt.com/docs/codex-sdk">Codex SDK</a>.</li>
+<li id="src-ts">OpenAI. Запуск CLI из TypeScript SDK. <a href="https://github.com/openai/codex/blob/main/sdk/typescript/src/exec.ts">Исходник exec.ts</a>.</li>
+<li id="src-mcp">OpenAI. Подключение MCP, транспорт и фильтрация инструментов. <a href="https://learn.chatgpt.com/docs/extend/mcp?surface=cli">MCP в Codex</a>.</li>
+<li id="src-mcp-go">Model Context Protocol. Библиотека Go для MCP-клиентов и серверов. <a href="https://github.com/modelcontextprotocol/go-sdk">MCP Go SDK</a>.</li>
+<li id="src-resources">Model Context Protocol. Представление ресурсов и чтение по URI. <a href="https://modelcontextprotocol.io/specification/2025-11-25/server/resources">Resources</a>.</li>
+<li id="src-responses">OpenAI. Вызовы функций и состояние между запросами. <a href="https://github.com/openai/openai-go">openai-go</a> · <a href="https://developers.openai.com/api/docs/guides/function-calling">Function calling</a> · <a href="https://developers.openai.com/api/docs/guides/conversation-state">Conversation state</a>.</li>
+<li id="src-api-files">OpenAI. Поддерживаемые способы передачи файлов. <a href="https://developers.openai.com/api/docs/guides/file-inputs">File inputs</a>.</li>
+<li id="src-go-exec">Go. Контекст дочернего процесса, отмена и ожидание. <a href="https://pkg.go.dev/os/exec#CommandContext">os/exec</a>.</li>
+<li id="src-temporal">Temporal. Signals, Updates и работа с ними из Go. <a href="https://docs.temporal.io/develop/go/workflows/message-passing">Workflow message passing</a> · <a href="https://docs.temporal.io/design-patterns">Design Patterns</a>.</li>
+<li id="src-langgraph">LangChain. Checkpointer, прерывание и возобновление узла. <a href="https://docs.langchain.com/oss/python/langgraph/interrupts">LangGraph Interrupts</a>.</li>
+</ul>
+</section>
+</main>
+</div>
+</body>
+</html>
