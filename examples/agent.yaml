@@ -1,0 +1,31 @@
+id: agent-example
+name: План и проверка плана
+
+artifact_specs:
+  task: {type: md}
+  draft: {type: md}
+  plan: {type: md}
+
+inputs:
+  task: task
+
+outputs:
+  plan: {stage_id: review, port: plan}
+
+stage_definitions:
+  draft:
+    name: Подготовить план
+    description: Составь план по входной задаче. Если формат результата не указан, спроси пользователя через ask_human и продолжи после ответа.
+    inputs: {task: task}
+    outputs: {draft: draft}
+  review:
+    name: Проверить план
+    description: Прочитай черновик, проверь выполнимость шагов и запиши итоговый план.
+    inputs: {draft: draft}
+    outputs: {plan: plan}
+
+bindings:
+  - from: {port: task}
+    to: {stage_id: draft, port: task}
+  - from: {stage_id: draft, port: draft}
+    to: {stage_id: review, port: draft}

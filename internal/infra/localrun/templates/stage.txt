@@ -1,0 +1,9 @@
+Стадия {{.Attempt.Definition.ID}}. {{.Attempt.Definition.Name}}
+{{.Attempt.Definition.Description}}
+{{.Attempt.Definition.Prompt}}
+Прочитай {{if .Attempt.Definition.InputDir}}{{.Attempt.Definition.InputDir}}{{else}}.stage_input{{end}}/{{.Attempt.ID}}/manifest.json. Он содержит входы, прежние результаты и пути выходов.
+Запиши результаты во все назначенные файлы. При необходимости уточнения вызови ask_human.
+{{if .Continuing}}Это продолжение той же попытки. Перед работой проверь сохранённые файлы.
+{{end}}{{if .Attempt.Feedback.Reason}}
+Замечание к прошлой попытке: {{.Attempt.Feedback.Reason}}
+{{end}}

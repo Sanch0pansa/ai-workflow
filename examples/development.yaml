@@ -1,0 +1,46 @@
+# Пример описания домена. YAML-загрузчик и исполнители пока не реализованы.
+id: development
+name: Разработка изменения
+
+artifact_specs:
+  task: {type: md}
+  architecture: {type: md}
+  changes: {type: diff}
+
+inputs:
+  task: task
+
+outputs:
+  changes: {stage_id: implement, port: changes}
+
+stage_definitions:
+  design:
+    name: Проектирование
+    description: Подготовить архитектуру решения по постановке задачи.
+    attempt_limit: 3
+    inputs: {task: task}
+    outputs: {architecture: architecture}
+    gates:
+      architecture_review:
+        type: human
+        output_ports: [architecture]
+
+  implement:
+    name: Реализация
+    description: Реализовать согласованное решение.
+    attempt_limit: 5
+    inputs: {architecture: architecture}
+    outputs: {changes: changes}
+    allowed_revisits: [design]
+    gates:
+      tests:
+        type: cmd
+        output_ports: [changes]
+        params:
+          command: go test ./...
+
+bindings:
+  - from: {port: task}
+    to: {stage_id: design, port: task}
+  - from: {stage_id: design, port: architecture}
+    to: {stage_id: implement, port: architecture}

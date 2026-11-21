@@ -1,0 +1,38 @@
+id: release-notes-example
+name: Подготовка заметки о выпуске
+
+artifact_specs:
+  changes: {type: md}
+  draft: {type: md}
+  announcement: {type: md}
+
+inputs:
+  changes: changes
+outputs:
+  announcement: {stage_id: edit, port: announcement}
+
+stage_definitions:
+  draft:
+    name: Черновик заметки
+    description: Подготовить черновик по списку изменений.
+    prompt: Прочитай список изменений и составь краткую заметку о выпуске без домыслов.
+    input_directory: .stage_input
+    workspace: {type: temporary, path: workspace_root, template: "{stage_id}-{attempt_id}"}
+    output_paths: {draft: outputs/draft.md}
+    inputs: {changes: changes}
+    outputs: {draft: draft}
+  edit:
+    name: Редактура заметки
+    description: Подготовить объявление по черновику.
+    prompt: Проверь черновик и подготовь понятное пользователям объявление на русском языке.
+    input_directory: .stage_input
+    workspace: {type: temporary, path: workspace_root, template: "{stage_id}-{attempt_id}"}
+    output_paths: {announcement: outputs/announcement.md}
+    inputs: {draft: draft}
+    outputs: {announcement: announcement}
+
+bindings:
+  - from: {port: changes}
+    to: {stage_id: draft, port: changes}
+  - from: {stage_id: draft, port: draft}
+    to: {stage_id: edit, port: draft}
