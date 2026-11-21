@@ -17,7 +17,7 @@ func (r *WorkflowRun) validateOutputs(attempt *StageAttempt, outputs map[identit
 		if !exists {
 			return fmt.Errorf("missing stage output %q", port)
 		}
-		if err := r.validateOutputArtifact(attempt.ID, value, specID); err != nil {
+		if err := r.validateOutputArtifact(attempt.ID, value, attempt.ArtifactSpecs[specID]); err != nil {
 			return fmt.Errorf("output %q: %w", port, err)
 		}
 		if seen[value.ID] {
@@ -31,9 +31,9 @@ func (r *WorkflowRun) validateOutputs(attempt *StageAttempt, outputs map[identit
 func (r *WorkflowRun) validateOutputArtifact(
 	attemptID identity.StageAttemptID,
 	value artifact.Artifact,
-	specID identity.ArtifactSpecID,
+	spec artifact.ArtifactSpec,
 ) error {
-	if err := validatePortArtifact(value, specID); err != nil {
+	if err := validatePortArtifact(value, spec); err != nil {
 		return err
 	}
 	_, exists := r.Artifacts[value.ID]

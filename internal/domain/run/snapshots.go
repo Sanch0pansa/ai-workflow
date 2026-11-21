@@ -29,6 +29,7 @@ func cloneAttempt(value StageAttempt) StageAttempt {
 func cloneDefinition(value workflow.StageDefinition) workflow.StageDefinition {
 	value.Inputs = maps.Clone(value.Inputs)
 	value.Outputs = maps.Clone(value.Outputs)
+	value.OutputPaths = maps.Clone(value.OutputPaths)
 	value.AllowedRevisits = slices.Clone(value.AllowedRevisits)
 	value.Gates = maps.Clone(value.Gates)
 	for id, gate := range value.Gates {

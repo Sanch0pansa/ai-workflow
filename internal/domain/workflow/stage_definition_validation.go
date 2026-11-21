@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"fmt"
+	"path/filepath"
 )
 
 func (w *Workflow) validateStages() error {
@@ -28,6 +29,25 @@ func (s StageDefinition) validate(w *Workflow) error {
 	}
 	if err := w.validatePorts(s.Outputs); err != nil {
 		return fmt.Errorf("outputs: %w", err)
+	}
+	if err := s.Workspace.validate(); err != nil {
+		return err
+	}
+	if s.InputDir != "" {
+		if err := validateRelativePath(s.InputDir); err != nil {
+			return fmt.Errorf("input directory: %w", err)
+		}
+	}
+	for port, path := range s.OutputPaths {
+		if _, exists := s.Outputs[port]; !exists {
+			return fmt.Errorf("output path references unknown port %q", port)
+		}
+		if err := validateRelativePath(path); err != nil {
+			return fmt.Errorf("output %q: %w", port, err)
+		}
+		if _, err := filepath.Match(path, ""); err != nil {
+			return fmt.Errorf("output %q: invalid pattern: %w", port, err)
+		}
 	}
 	return s.validateGates()
 }

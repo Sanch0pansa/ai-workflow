@@ -2,6 +2,7 @@ package run
 
 import (
 	"fmt"
+	"reflect"
 
 	"ai-workflow/internal/domain/artifact"
 	"ai-workflow/internal/domain/identity"
@@ -47,11 +48,11 @@ func validateInitialInputs(w *workflow.Workflow, inputs map[identity.PortName]ar
 		if !exists {
 			return fmt.Errorf("missing workflow input %q", port)
 		}
-		if err := validatePortArtifact(value, specID); err != nil {
+		if err := validatePortArtifact(value, w.ArtifactSpecs[specID]); err != nil {
 			return fmt.Errorf("workflow input %q: %w", port, err)
 		}
 		previous, exists := artifacts[value.ID]
-		if exists && previous != value {
+		if exists && !reflect.DeepEqual(previous, value) {
 			return fmt.Errorf("artifact ID %q has conflicting values", value.ID)
 		}
 		artifacts[value.ID] = value
@@ -59,14 +60,15 @@ func validateInitialInputs(w *workflow.Workflow, inputs map[identity.PortName]ar
 	return nil
 }
 
-func validatePortArtifact(value artifact.Artifact, specID identity.ArtifactSpecID) error {
+func validatePortArtifact(value artifact.Artifact, spec artifact.ArtifactSpec) error {
+	specID := spec.ID
 	if value.ID == "" {
 		return fmt.Errorf("artifact ID is required")
 	}
 	if value.ArtifactSpecID != specID {
 		return fmt.Errorf("artifact %q must match spec %q", value.ID, specID)
 	}
-	return nil
+	return value.Validate(spec.Type)
 }
 
 func newRunState(id identity.WorkflowRunID, workflowID identity.WorkflowID) *WorkflowRun {

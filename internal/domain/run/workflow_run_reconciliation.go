@@ -47,7 +47,7 @@ func (r *WorkflowRun) validateInputContract(w *workflow.Workflow) error {
 		if !exists {
 			return fmt.Errorf("workflow input %q is missing from run", port)
 		}
-		if err := validatePortArtifact(value, specID); err != nil {
+		if err := validatePortArtifact(value, w.ArtifactSpecs[specID]); err != nil {
 			return fmt.Errorf("workflow input %q: %w", port, err)
 		}
 		if r.InputSpecs[port] != w.ArtifactSpecs[specID] {
