@@ -7,6 +7,11 @@ import (
 	"ai-workflow/internal/domain/workflow"
 )
 
+// Snapshot returns a copy that an executor can use independently of the run.
+func (a StageAttempt) Snapshot() StageAttempt {
+	return cloneAttempt(a)
+}
+
 func cloneFeedback(value Feedback) Feedback {
 	value.GateResults = slices.Clone(value.GateResults)
 	return value
