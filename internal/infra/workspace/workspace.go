@@ -1,8 +1,7 @@
-package localrun
+package workspace
 
 import (
 	"bytes"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -19,60 +18,84 @@ import (
 	"ai-workflow/internal/domain/artifact"
 	"ai-workflow/internal/domain/identity"
 	"ai-workflow/internal/domain/run"
+	"ai-workflow/internal/infra/idgen"
 )
 
 type manifest struct {
+	ManifestPath    string                       `json:"-"`
 	Inputs          map[identity.PortName]string `json:"inputs"`
 	PreviousOutputs map[identity.PortName]string `json:"previous_outputs"`
 	Outputs         map[identity.PortName]string `json:"outputs"`
 	GateResults     []run.GateResult             `json:"gate_results,omitempty"`
 }
 
-func prepareWorkspace(dir string, attempt run.StageAttempt, store *Store) (manifest, error) {
+func prepareWorkspace(dir string, attempt run.StageAttempt, store workspaceStore) (manifest, error) {
 	paths := manifest{
 		Inputs:          make(map[identity.PortName]string, len(attempt.Inputs)),
 		PreviousOutputs: make(map[identity.PortName]string, len(attempt.PreviousOutputs)),
 		Outputs:         make(map[identity.PortName]string, len(attempt.Definition.Outputs)),
 	}
-	inputDir := attempt.Definition.InputDir
-	if inputDir == "" {
-		inputDir = ".stage_input"
+	inputDir, err := attemptInputDirectory(attempt)
+	if err != nil {
+		return paths, err
 	}
-	if !filepath.IsLocal(inputDir) {
-		return paths, fmt.Errorf("invalid input directory %q", inputDir)
-	}
-	attemptID := string(attempt.ID)
-	if attemptID == "" || attemptID == "." || attemptID == ".." || strings.ContainsAny(attemptID, `/\`) {
-		return paths, fmt.Errorf("invalid attempt ID %q", attemptID)
-	}
-	inputDir = filepath.Join(inputDir, attemptID)
+	paths.ManifestPath = filepath.Join(inputDir, "manifest.json")
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return paths, err
 	}
 	defer root.Close()
-	restored, found, err := restoreMaterializedInputs(store, root, dir, attemptID)
+	attemptID := string(attempt.ID)
+	restored, found, err := restoreMaterializedInputs(store, root, dir, attemptID, paths.ManifestPath)
 	if err != nil {
 		return paths, err
 	}
 	if found {
 		return restored, nil
 	}
+	if err := materializeAttemptInputs(root, inputDir, attempt, store, &paths); err != nil {
+		return paths, err
+	}
+	if err := writeManifest(root, paths); err != nil {
+		return paths, err
+	}
+	if err := saveMaterializedInputs(store, root, dir, attemptID, paths.ManifestPath, paths); err != nil {
+		return paths, err
+	}
+	return paths, nil
+}
+
+func attemptInputDirectory(attempt run.StageAttempt) (string, error) {
+	inputDir := attempt.Definition.InputDir
+	if inputDir == "" {
+		inputDir = ".stage_input"
+	}
+	if !filepath.IsLocal(inputDir) {
+		return "", fmt.Errorf("invalid input directory %q", inputDir)
+	}
+	attemptID := string(attempt.ID)
+	if attemptID == "" || attemptID == "." || attemptID == ".." || strings.ContainsAny(attemptID, `/\`) {
+		return "", fmt.Errorf("invalid attempt ID %q", attemptID)
+	}
+	return filepath.Join(inputDir, attemptID), nil
+}
+
+func materializeAttemptInputs(root *os.Root, inputDir string, attempt run.StageAttempt, store workspaceStore, paths *manifest) error {
 	gateResults, err := readFeedbackGateResults(store, attempt.Feedback.GateResults)
 	if err != nil {
-		return paths, err
+		return err
 	}
 	paths.GateResults = gateResults
 	for _, folder := range []string{filepath.Join(inputDir, "inputs"), filepath.Join(inputDir, "previous"), "outputs"} {
 		if err := root.MkdirAll(folder, 0700); err != nil {
-			return paths, err
+			return err
 		}
 	}
 	if err := materialize(root, filepath.Join(inputDir, "inputs"), attempt.Inputs, attempt, store, paths.Inputs); err != nil {
-		return paths, err
+		return err
 	}
 	if err := materialize(root, filepath.Join(inputDir, "previous"), attempt.PreviousOutputs, attempt, store, paths.PreviousOutputs); err != nil {
-		return paths, err
+		return err
 	}
 	for port, specID := range attempt.Definition.Outputs {
 		paths.Outputs[port] = artifactPath("outputs", port, attempt.ArtifactSpecs[specID].Type)
@@ -80,23 +103,20 @@ func prepareWorkspace(dir string, attempt run.StageAttempt, store *Store) (manif
 			paths.Outputs[port] = configured
 		}
 	}
+	return nil
+}
+
+func writeManifest(root *os.Root, paths manifest) error {
 	data, err := json.MarshalIndent(paths, "", "  ")
 	if err != nil {
-		return paths, err
+		return err
 	}
-	manifestPath := filepath.Join(inputDir, "manifest.json")
-	if err := writeInput(root, manifestPath, data); err != nil {
-		return paths, err
-	}
-	if err := saveMaterializedInputs(store, root, dir, attemptID, manifestPath, paths); err != nil {
-		return paths, err
-	}
-	return paths, nil
+	return writeInput(root, paths.ManifestPath, data)
 }
 
 func materialize(
 	root *os.Root, folder string, ports map[identity.PortName]identity.ArtifactID,
-	attempt run.StageAttempt, store *Store, paths map[identity.PortName]string,
+	attempt run.StageAttempt, store workspaceStore, paths map[identity.PortName]string,
 ) error {
 	for port, id := range ports {
 		a, err := store.ReadArtifact(id)
@@ -161,7 +181,7 @@ func collectOutputs(dir string, attempt run.StageAttempt, paths manifest, baseli
 			if err != nil {
 				return nil, fmt.Errorf("output %q: %w", port, err)
 			}
-			outputs[port] = artifact.Artifact{ID: identity.ArtifactID(NewID()), ArtifactSpecID: specID, Diff: &artifact.DiffReference{Workspace: dir, BaselineCommit: baseline, Identity: workspaceIdentity}}
+			outputs[port] = artifact.Artifact{ID: identity.ArtifactID(idgen.NewID()), ArtifactSpecID: specID, Diff: &artifact.DiffReference{Workspace: dir, BaselineCommit: baseline, Identity: workspaceIdentity}}
 			continue
 		}
 		if configured := attempt.Definition.OutputPaths[port]; configured != "" {
@@ -196,19 +216,13 @@ func collectOutputs(dir string, attempt run.StageAttempt, paths manifest, baseli
 			return nil, fmt.Errorf("output %q is not valid JSON", port)
 		}
 		outputs[port] = artifact.Artifact{
-			ID: identity.ArtifactID(NewID()), ArtifactSpecID: specID, Content: string(data),
+			ID: identity.ArtifactID(idgen.NewID()), ArtifactSpecID: specID, Content: string(data),
 		}
 	}
 	return outputs, nil
 }
 
-func NewID() string {
-	var bytes [16]byte
-	rand.Read(bytes[:])
-	return hex.EncodeToString(bytes[:])
-}
-
-func readFeedbackGateResults(store *Store, refs []run.GateResultRef) ([]run.GateResult, error) {
+func readFeedbackGateResults(store workspaceStore, refs []run.GateResultRef) ([]run.GateResult, error) {
 	if len(refs) == 0 {
 		return nil, nil
 	}
@@ -256,11 +270,11 @@ type materializedInputs struct {
 	Hashes    map[string]string `json:"hashes"`
 }
 
-func restoreMaterializedInputs(store *Store, root *os.Root, dir, attemptID string) (manifest, bool, error) {
-	if store == nil || store.dir == "" {
+func restoreMaterializedInputs(store workspaceStore, root *os.Root, dir, attemptID, manifestPath string) (manifest, bool, error) {
+	if store == nil || store.Directory() == "" {
 		return manifest{}, false, nil
 	}
-	data, err := os.ReadFile(filepath.Join(store.dir, "materialized", attemptID+".json"))
+	data, err := os.ReadFile(filepath.Join(store.Directory(), "materialized", attemptID+".json"))
 	if errors.Is(err, os.ErrNotExist) {
 		return manifest{}, false, nil
 	}
@@ -274,6 +288,9 @@ func restoreMaterializedInputs(store *Store, root *os.Root, dir, attemptID strin
 	if saved.Directory != dir || len(saved.Hashes) == 0 {
 		return manifest{}, false, errors.New("materialized inputs do not match workspace")
 	}
+	if _, exists := saved.Hashes[manifestPath]; !exists {
+		return manifest{}, false, errors.New("materialized manifest does not match attempt")
+	}
 	for path, expected := range saved.Hashes {
 		hash, err := hashInput(root, path)
 		if err != nil {
@@ -283,11 +300,12 @@ func restoreMaterializedInputs(store *Store, root *os.Root, dir, attemptID strin
 			return manifest{}, false, fmt.Errorf("materialized input %q was changed", path)
 		}
 	}
+	saved.Paths.ManifestPath = manifestPath
 	return saved.Paths, true, nil
 }
 
-func saveMaterializedInputs(store *Store, root *os.Root, dir, attemptID, manifestPath string, paths manifest) error {
-	if store == nil || store.dir == "" {
+func saveMaterializedInputs(store workspaceStore, root *os.Root, dir, attemptID, manifestPath string, paths manifest) error {
+	if store == nil || store.Directory() == "" {
 		return nil
 	}
 	saved := materializedInputs{Directory: dir, Paths: paths, Hashes: make(map[string]string)}
@@ -309,7 +327,7 @@ func saveMaterializedInputs(store *Store, root *os.Root, dir, attemptID, manifes
 	if err != nil {
 		return err
 	}
-	folder := filepath.Join(store.dir, "materialized")
+	folder := filepath.Join(store.Directory(), "materialized")
 	if err := os.MkdirAll(folder, 0700); err != nil {
 		return err
 	}

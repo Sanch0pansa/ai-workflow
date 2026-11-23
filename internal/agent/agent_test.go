@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -31,13 +32,28 @@ func (s *memorySessions) SaveSession(_ context.Context, session Session, q *Ques
 	return nil
 }
 
-type sessionRunnerFunc func(context.Context, Request, Hooks) error
+type sessionRunnerFunc func(context.Context, TurnRequest, testHooks) error
 
-func (f sessionRunnerFunc) Run(ctx context.Context, req Request, hooks Hooks) error {
-	return f(ctx, req, hooks)
+type testHooks struct {
+	Thread        func(context.Context, string) error
+	ToolDelivered func(context.Context, string) error
+	AskHuman      func(context.Context, Question) (string, error)
 }
 
-func TestSessionAgentSuspendsAndResumesSameQuestion(t *testing.T) {
+func (f sessionRunnerFunc) RunTurn(ctx context.Context, req TurnRequest, hooks ClientHooks) error {
+	if len(hooks.Tools) != 1 || hooks.Tools[0].Name != "ask_human" || !json.Valid(hooks.Tools[0].InputSchema) || hooks.InvokeTool == nil {
+		return errors.New("ask_human tool was not registered")
+	}
+	return f(ctx, req, testHooks{Thread: hooks.Thread, ToolDelivered: hooks.ToolDelivered, AskHuman: func(ctx context.Context, q Question) (string, error) {
+		args, err := json.Marshal(map[string]any{"question": q.Text, "choices": q.Choices})
+		if err != nil {
+			return "", err
+		}
+		return hooks.InvokeTool(ctx, ToolCall{ID: q.CallID, Name: "ask_human", Arguments: args})
+	}})
+}
+
+func TestAgentSuspendsAndResumesSameQuestion(t *testing.T) {
 	store := &memorySessions{session: Session{ID: "attempt", State: SessionNew}}
 	answered := false
 	questions := QuestionHandlerFunc(func(_ context.Context, q Question) (string, error) {
@@ -49,7 +65,7 @@ func TestSessionAgentSuspendsAndResumesSameQuestion(t *testing.T) {
 		}
 		return "CSV", nil
 	})
-	runner := sessionRunnerFunc(func(ctx context.Context, req Request, hooks Hooks) error {
+	runner := sessionRunnerFunc(func(ctx context.Context, req TurnRequest, hooks testHooks) error {
 		if req.ThreadID == "thread" {
 			if !strings.Contains(req.Prompt, "Ответ пользователя: CSV") {
 				t.Fatalf("missing answer: %s", req.Prompt)
@@ -62,7 +78,7 @@ func TestSessionAgentSuspendsAndResumesSameQuestion(t *testing.T) {
 		_, err := hooks.AskHuman(ctx, Question{CallID: "call", Text: "Format?"})
 		return err
 	})
-	a := SessionAgent{Runner: runner, Store: store, Questions: questions}
+	a := New(runner, store, questions)
 	if err := a.Run(context.Background(), Request{}, nil); !errors.Is(err, ErrHumanAnswerPending) {
 		t.Fatalf("pending: %v", err)
 	}
@@ -79,14 +95,14 @@ func TestSessionAgentSuspendsAndResumesSameQuestion(t *testing.T) {
 	}
 }
 
-func TestSessionAgentReportsSaveFailureDuringSuspension(t *testing.T) {
+func TestAgentReportsSaveFailureDuringSuspension(t *testing.T) {
 	failure := errors.New("storage unavailable")
 	store := &memorySessions{session: Session{ID: "attempt", State: SessionNew}, failState: SessionSuspended, fail: failure}
-	runner := sessionRunnerFunc(func(ctx context.Context, _ Request, hooks Hooks) error {
+	runner := sessionRunnerFunc(func(ctx context.Context, _ TurnRequest, hooks testHooks) error {
 		_, err := hooks.AskHuman(ctx, Question{CallID: "call", Text: "Question"})
 		return err
 	})
-	a := SessionAgent{Runner: runner, Store: store, Questions: QuestionHandlerFunc(func(context.Context, Question) (string, error) { return "", ErrHumanAnswerPending })}
+	a := New(runner, store, QuestionHandlerFunc(func(context.Context, Question) (string, error) { return "", ErrHumanAnswerPending }))
 	err := a.Run(context.Background(), Request{}, nil)
 	if !errors.Is(err, failure) || !errors.Is(err, ErrHumanAnswerPending) || !errors.Is(err, ErrSessionPersistence) {
 		t.Fatalf("save error was hidden: %v", err)
@@ -96,9 +112,9 @@ func TestSessionAgentReportsSaveFailureDuringSuspension(t *testing.T) {
 	}
 }
 
-func TestSessionAgentDeliversAnswerDuringTurn(t *testing.T) {
+func TestAgentDeliversAnswerDuringTurn(t *testing.T) {
 	store := &memorySessions{session: Session{ID: "attempt", State: SessionNew}}
-	runner := sessionRunnerFunc(func(ctx context.Context, _ Request, hooks Hooks) error {
+	runner := sessionRunnerFunc(func(ctx context.Context, _ TurnRequest, hooks testHooks) error {
 		answer, err := hooks.AskHuman(ctx, Question{CallID: "call", Text: "Format?"})
 		if err != nil {
 			return err
@@ -108,7 +124,7 @@ func TestSessionAgentDeliversAnswerDuringTurn(t *testing.T) {
 		}
 		return hooks.ToolDelivered(ctx, "call")
 	})
-	a := SessionAgent{Runner: runner, Store: store, Questions: QuestionHandlerFunc(func(context.Context, Question) (string, error) { return "CSV", nil })}
+	a := New(runner, store, QuestionHandlerFunc(func(context.Context, Question) (string, error) { return "CSV", nil }))
 	if err := a.Run(context.Background(), Request{}, nil); err != nil {
 		t.Fatal(err)
 	}

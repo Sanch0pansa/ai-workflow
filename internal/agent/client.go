@@ -9,7 +9,13 @@ import (
 // A provider that cannot restore an interrupted tool call resumes its session
 // with a new turn; callers must include the answer in that turn's prompt.
 type Client interface {
-	RunClient(context.Context, Request, ClientHooks) error
+	RunTurn(context.Context, TurnRequest, ClientHooks) error
+}
+
+type TurnRequest struct {
+	Directory string
+	Prompt    string
+	ThreadID  string
 }
 
 type ToolDefinition struct {

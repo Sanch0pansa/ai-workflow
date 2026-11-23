@@ -14,32 +14,9 @@ import (
 
 var ErrSessionPersistence = errors.New("agent session persistence failed")
 
-// SessionStore saves the session and its open question together atomically.
-type SessionStore interface {
-	LoadSession(context.Context) (Session, *Question, error)
-	SaveSession(context.Context, Session, *Question) error
-}
-
-type QuestionHandler interface {
-	RequestAnswer(context.Context, Question) (string, error)
-}
-
-type QuestionHandlerFunc func(context.Context, Question) (string, error)
-
-func (f QuestionHandlerFunc) RequestAnswer(ctx context.Context, question Question) (string, error) {
-	return f(ctx, question)
-}
-
 //go:embed templates/continuation.txt
 var continuationText string
 var continuationTemplate = template.Must(template.New("continuation").Parse(continuationText))
-
-// SessionAgent owns session transitions, durable tool calls and resumption.
-type SessionAgent struct {
-	Runner    Runner
-	Store     SessionStore
-	Questions QuestionHandler
-}
 
 type sessionRuntime struct {
 	mu        sync.Mutex
@@ -49,60 +26,45 @@ type sessionRuntime struct {
 	question  *Question
 }
 
-func (a SessionAgent) Run(ctx context.Context, request Request, activity func(Activity)) error {
-	session, question, err := a.Store.LoadSession(ctx)
+func loadSession(ctx context.Context, store SessionStore, questions QuestionHandler) (*sessionRuntime, error) {
+	session, question, err := store.LoadSession(ctx)
 	if err != nil {
-		return fmt.Errorf("load agent session: %w", err)
+		return nil, fmt.Errorf("%w: load agent session: %w", ErrSessionPersistence, err)
 	}
-	state := &sessionRuntime{store: a.Store, questions: a.Questions, session: session, question: question}
-	if session.State == SessionCompleted {
+	return &sessionRuntime{store: store, questions: questions, session: session, question: question}, nil
+}
+
+func (s *sessionRuntime) prepareContinuation(ctx context.Context, request *Request) error {
+	if s.question == nil {
 		return nil
 	}
-	if session.State == SessionFailed {
-		return errors.New("agent session has failed")
-	}
-	if err := state.recover(); err != nil {
+	answer, err := s.questions.RequestAnswer(ctx, *s.question)
+	if err != nil {
 		return err
 	}
-	if question != nil {
-		answer, err := a.Questions.RequestAnswer(ctx, *question)
-		if err != nil {
-			return err
-		}
-		var continuation bytes.Buffer
-		if err := continuationTemplate.Execute(&continuation, struct{ Question, Answer string }{question.Text, answer}); err != nil {
-			return fmt.Errorf("render continuation: %w", err)
-		}
-		request.Prompt += continuation.String()
-		state.session.Delivery = AnswerDeliveryUnknown
+	var continuation bytes.Buffer
+	if err := continuationTemplate.Execute(&continuation, struct{ Question, Answer string }{s.question.Text, answer}); err != nil {
+		return fmt.Errorf("render continuation: %w", err)
 	}
-	if err := state.transition(SessionConnecting); err != nil {
-		return err
-	}
-	request.ThreadID = state.session.ProviderSessionID
-	hooks := Hooks{Thread: state.setThread, Activity: activity, AskHuman: state.askHuman, ToolDelivered: state.toolDelivered}
-	if err := state.transition(SessionRunning); err != nil {
-		return err
-	}
-	err = a.Runner.Run(ctx, request, hooks)
+	request.Prompt += continuation.String()
+	s.session.Delivery = AnswerDeliveryUnknown
+	return nil
+}
+
+func (s *sessionRuntime) finish(ctx context.Context, err error) error {
 	switch {
-	case errors.Is(err, ErrHumanAnswerPending):
-		if saveErr := state.transition(SessionSuspended); saveErr != nil {
-			return errors.Join(err, fmt.Errorf("suspend session: %w", saveErr))
-		}
-		return err
-	case ctx.Err() != nil && errors.Is(err, ctx.Err()):
-		if saveErr := state.transition(SessionSuspended); saveErr != nil {
+	case errors.Is(err, ErrHumanAnswerPending), ctx.Err() != nil && errors.Is(err, ctx.Err()):
+		if saveErr := s.transition(SessionSuspended); saveErr != nil {
 			return errors.Join(err, fmt.Errorf("suspend session: %w", saveErr))
 		}
 		return err
 	case err != nil:
-		if saveErr := state.transition(SessionFailed); saveErr != nil {
+		if saveErr := s.transition(SessionFailed); saveErr != nil {
 			return errors.Join(err, fmt.Errorf("record failure: %w", saveErr))
 		}
 		return err
 	default:
-		return state.transition(SessionCompleted)
+		return s.transition(SessionCompleted)
 	}
 }
 

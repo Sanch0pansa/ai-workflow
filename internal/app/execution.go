@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"slices"
 
-	"ai-workflow/internal/agent"
 	"ai-workflow/internal/domain/artifact"
 	"ai-workflow/internal/domain/identity"
 	"ai-workflow/internal/domain/run"
@@ -22,20 +21,20 @@ type StagesExecutionService struct {
 	gateExecutors     map[workflow.GateType]GateExecutor
 	workspaceManager  WorkspaceManager
 	artifactWorkspace ArtifactWorkspace
-	preparedExecutor  PreparedStageExecutor
 }
 
 func NewExecuteCurrentStage(
 	declarationStore DeclarationStore,
 	runStore RunStore,
+	workspaceManager WorkspaceManager,
+	artifactWorkspace ArtifactWorkspace,
 	stageExecutor StageExecutor,
 	gateExecutors map[workflow.GateType]GateExecutor,
 ) *StagesExecutionService {
 	return &StagesExecutionService{
-		declarationStore: declarationStore,
-		runStore:         runStore,
-		stageExecutor:    stageExecutor,
-		gateExecutors:    gateExecutors,
+		declarationStore: declarationStore, runStore: runStore,
+		workspaceManager: workspaceManager, artifactWorkspace: artifactWorkspace,
+		stageExecutor: stageExecutor, gateExecutors: gateExecutors,
 	}
 }
 
@@ -67,7 +66,7 @@ func (e *StagesExecutionService) Execute(ctx context.Context, workflowID identit
 				return fmt.Errorf("stage %q: %w", attempt.Definition.ID, err)
 			}
 		} else if attempt, ok := currentRunningAttempt(w, r); ok {
-			if err := e.executeAttempt(ctx, w, r, attempt); err != nil {
+			if err := e.executeStage(ctx, w, r, attempt.Definition.ID); err != nil {
 				return fmt.Errorf("stage %q: %w", attempt.Definition.ID, err)
 			}
 		} else {
@@ -92,44 +91,45 @@ func currentRunningAttempt(w *workflow.Workflow, r *run.WorkflowRun) (run.StageA
 		return run.StageAttempt{}, false
 	}
 	for _, id := range w.RequiredStageIDs() {
-		stage := r.StageRuns[id]
-		if stage.Status != run.StageStatusRunning {
-			continue
+		if attempt, ok := runningStageAttempt(r.StageRuns[id]); ok {
+			return attempt, true
 		}
-		for _, attempt := range stage.Attempts {
-			if attempt.ID == stage.CurrentAttemptID && attempt.Status == run.AttemptStatusRunning {
-				return attempt.Snapshot(), true
-			}
+	}
+	return run.StageAttempt{}, false
+}
+
+func runningStageAttempt(stage *run.StageRun) (run.StageAttempt, bool) {
+	if stage == nil || stage.Status != run.StageStatusRunning {
+		return run.StageAttempt{}, false
+	}
+	for _, attempt := range stage.Attempts {
+		if attempt.ID == stage.CurrentAttemptID && attempt.Status == run.AttemptStatusRunning {
+			return attempt.Snapshot(), true
 		}
 	}
 	return run.StageAttempt{}, false
 }
 
 func (e *StagesExecutionService) executeStage(ctx context.Context, w *workflow.Workflow, r *run.WorkflowRun, stageID identity.StageID) error {
-	if e.stageExecutor == nil {
-		return errors.New("stage executor is not configured")
+	if e.stageExecutor == nil || e.workspaceManager == nil || e.artifactWorkspace == nil {
+		return errors.New("workspace, artifact and stage executor ports must all be configured")
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	attempt, err := e.initializeAttempt(w, r, stageID)
-	if err != nil {
-		return err
+	attempt, ok := runningStageAttempt(r.StageRuns[stageID])
+	if !ok {
+		var err error
+		attempt, err = e.initializeAttempt(w, r, stageID)
+		if err != nil {
+			return err
+		}
 	}
-	return e.executeAttempt(ctx, w, r, attempt)
-}
-
-func (e *StagesExecutionService) executeAttempt(ctx context.Context, w *workflow.Workflow, r *run.WorkflowRun, attempt run.StageAttempt) error {
-	if e.stageExecutor == nil {
-		return errors.New("stage executor is not configured")
+	outputs, result := e.executeAttempt(ctx, attempt)
+	if result.Status == StageExecutionWaiting || result.Status == StageExecutionCancelled || result.Status == StageExecutionInterrupted {
+		return result.Err
 	}
-	outputs, executeErr := e.executeStageWork(ctx, attempt)
-	if errors.Is(executeErr, agent.ErrSessionPersistence) {
-		return executeErr
-	}
-	if errors.Is(executeErr, ErrStageWaiting) || (ctx.Err() != nil && errors.Is(executeErr, ctx.Err())) {
-		return executeErr
-	}
+	executeErr := result.Err
 	return e.handleAttemptResult(w, r, attempt.Definition.ID, attempt.ID, outputs, executeErr)
 }
 
@@ -170,28 +170,51 @@ func (e *StagesExecutionService) handleAttemptResult(
 	return executeErr
 }
 
-// executeStageWork keeps preparation and collection in the application scenario.
-func (e *StagesExecutionService) executeStageWork(ctx context.Context, attempt run.StageAttempt) (map[identity.PortName]artifact.Artifact, error) {
-	if e.workspaceManager == nil && e.artifactWorkspace == nil && e.preparedExecutor == nil {
-		return e.stageExecutor.Execute(ctx, attempt)
-	}
-	if e.workspaceManager == nil || e.artifactWorkspace == nil || e.preparedExecutor == nil {
-		return nil, errors.New("workspace, artifact and prepared executor ports must all be configured")
-	}
+// executeAttempt coordinates workspace preparation, execution and output collection.
+func (e *StagesExecutionService) executeAttempt(ctx context.Context, attempt run.StageAttempt) (map[identity.PortName]artifact.Artifact, StageExecutionResult) {
 	workspace, err := e.workspaceManager.PrepareWorkspace(ctx, attempt)
 	if err != nil {
-		return nil, fmt.Errorf("prepare workspace: %w", err)
+		return nil, executionError(ctx, fmt.Errorf("prepare workspace: %w", err))
 	}
 	inputs, err := e.artifactWorkspace.MaterializeInputs(ctx, attempt, workspace)
 	if err != nil {
-		return nil, fmt.Errorf("materialize inputs: %w", err)
+		return nil, executionError(ctx, fmt.Errorf("materialize inputs: %w", err))
 	}
-	if err := e.preparedExecutor.ExecutePrepared(ctx, attempt, workspace); err != nil {
-		return nil, err
+	result := e.stageExecutor.Execute(ctx, attempt, workspace, inputs)
+	switch result.Status {
+	case StageExecutionCompleted:
+		if result.Err != nil {
+			return nil, executionFailure(fmt.Errorf("completed stage returned an error: %w", result.Err))
+		}
+	case StageExecutionWaiting:
+		return nil, StageExecutionResult{Status: StageExecutionWaiting, Err: errors.Join(ErrStageWaiting, result.Err)}
+	case StageExecutionInterrupted:
+		if result.Err == nil {
+			return nil, executionFailure(errors.New("interrupted stage returned no cause"))
+		}
+		return nil, StageExecutionResult{Status: result.Status, Err: errors.Join(ErrStageInterrupted, result.Err)}
+	case StageExecutionCancelled, StageExecutionFailed:
+		if result.Err == nil {
+			return nil, executionFailure(fmt.Errorf("stage returned %q without a cause", result.Status))
+		}
+		return nil, result
+	default:
+		return nil, executionFailure(fmt.Errorf("invalid stage execution status %q", result.Status))
 	}
 	outputs, err := e.artifactWorkspace.CollectOutputs(ctx, attempt, workspace, inputs)
 	if err != nil {
-		return nil, fmt.Errorf("collect outputs: %w", err)
+		return nil, executionError(ctx, fmt.Errorf("collect outputs: %w", err))
 	}
-	return outputs, nil
+	return outputs, result
+}
+
+func executionFailure(err error) StageExecutionResult {
+	return StageExecutionResult{Status: StageExecutionFailed, Err: err}
+}
+
+func executionError(ctx context.Context, err error) StageExecutionResult {
+	if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+		return StageExecutionResult{Status: StageExecutionCancelled, Err: err}
+	}
+	return executionFailure(err)
 }

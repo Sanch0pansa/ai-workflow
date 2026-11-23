@@ -30,6 +30,34 @@ func (f testExecutor) Execute(ctx context.Context, a run.StageAttempt) (map[iden
 	return f(ctx, a)
 }
 
+type testExecutionPorts struct {
+	execute testExecutor
+	outputs map[identity.PortName]artifact.Artifact
+}
+
+func (p *testExecutionPorts) PrepareWorkspace(context.Context, run.StageAttempt) (Workspace, error) {
+	return Workspace{}, nil
+}
+func (p *testExecutionPorts) MaterializeInputs(context.Context, run.StageAttempt, Workspace) (MaterializedInputs, error) {
+	return MaterializedInputs{}, nil
+}
+func (p *testExecutionPorts) Execute(ctx context.Context, attempt run.StageAttempt, _ Workspace, _ MaterializedInputs) StageExecutionResult {
+	var err error
+	p.outputs, err = p.execute(ctx, attempt)
+	if err != nil {
+		return StageExecutionResult{Status: StageExecutionFailed, Err: err}
+	}
+	return StageExecutionResult{Status: StageExecutionCompleted}
+}
+func (p *testExecutionPorts) CollectOutputs(context.Context, run.StageAttempt, Workspace, MaterializedInputs) (map[identity.PortName]artifact.Artifact, error) {
+	return p.outputs, nil
+}
+
+func newTestService(store *testStore, execute testExecutor, gates map[workflow.GateType]GateExecutor) *StagesExecutionService {
+	ports := &testExecutionPorts{execute: execute}
+	return NewExecuteCurrentStage(store, store, ports, ports, ports, gates)
+}
+
 func TestExecuteStageAttempt(t *testing.T) {
 	for _, fail := range []bool{false, true} {
 		t.Run(map[bool]string{false: "success", true: "failure"}[fail], func(t *testing.T) {
@@ -50,7 +78,7 @@ func TestExecuteStageAttempt(t *testing.T) {
 				}
 				return map[identity.PortName]artifact.Artifact{"out": {ID: "a", ArtifactSpecID: "doc"}}, nil
 			})
-			err = NewExecuteCurrentStage(store, store, executor, nil).Execute(context.Background(), "w", "r")
+			err = newTestService(store, executor, nil).Execute(context.Background(), "w", "r")
 			if fail {
 				if !errors.Is(err, failure) || r.StageRuns["stage"].Attempts[0].Status != run.AttemptStatusFailed {
 					t.Fatalf("failure not recorded: %v %+v", err, r.StageRuns["stage"])
@@ -108,7 +136,7 @@ func TestExecuteGatesAndRetryWithFeedback(t *testing.T) {
 		}
 		return run.GateResult{Status: run.GateStatusApproved}, nil
 	})
-	err = NewExecuteCurrentStage(store, store, executor, map[workflow.GateType]GateExecutor{workflow.GateTypeAgent: gate}).Execute(context.Background(), "w", "r")
+	err = newTestService(store, executor, map[workflow.GateType]GateExecutor{workflow.GateTypeAgent: gate}).Execute(context.Background(), "w", "r")
 	if err != nil || r.Status != run.RunStatusCompleted || attempts != 2 || checks != 2 {
 		t.Fatalf("run=%+v attempts=%d checks=%d err=%v", r, attempts, checks, err)
 	}
@@ -134,7 +162,7 @@ func TestResumePendingGateWithoutReexecutingStage(t *testing.T) {
 		}
 		return run.GateResult{Status: run.GateStatusApproved}, nil
 	})
-	service := NewExecuteCurrentStage(store, store, executor, map[workflow.GateType]GateExecutor{workflow.GateTypeHuman: gate})
+	service := newTestService(store, executor, map[workflow.GateType]GateExecutor{workflow.GateTypeHuman: gate})
 	if err := service.Execute(context.Background(), "w", "r"); !errors.Is(err, ErrGateWaiting) {
 		t.Fatalf("expected waiting, got %v", err)
 	}
@@ -147,8 +175,8 @@ func TestResumePendingGateWithoutReexecutingStage(t *testing.T) {
 }
 
 type workspacePorts struct {
-	calls      []string
-	executeErr error
+	calls  []string
+	result StageExecutionResult
 }
 
 func (p *workspacePorts) PrepareWorkspace(context.Context, run.StageAttempt) (Workspace, error) {
@@ -162,9 +190,9 @@ func (p *workspacePorts) MaterializeInputs(_ context.Context, _ run.StageAttempt
 	}
 	return MaterializedInputs{}, nil
 }
-func (p *workspacePorts) ExecutePrepared(context.Context, run.StageAttempt, Workspace) error {
+func (p *workspacePorts) Execute(context.Context, run.StageAttempt, Workspace, MaterializedInputs) StageExecutionResult {
 	p.calls = append(p.calls, "execute")
-	return p.executeErr
+	return p.result
 }
 func (p *workspacePorts) CollectOutputs(context.Context, run.StageAttempt, Workspace, MaterializedInputs) (map[identity.PortName]artifact.Artifact, error) {
 	p.calls = append(p.calls, "collect")
@@ -180,16 +208,11 @@ func TestServiceCoordinatesWorkspaceAndDoesNotCollectWhileWaiting(t *testing.T) 
 			t.Fatal(err)
 		}
 		store := &testStore{w: w, r: r}
-		legacy := testExecutor(func(context.Context, run.StageAttempt) (map[identity.PortName]artifact.Artifact, error) {
-			t.Fatal("legacy executor called")
-			return nil, nil
-		})
-		ports := &workspacePorts{}
+		ports := &workspacePorts{result: StageExecutionResult{Status: StageExecutionCompleted}}
 		if waiting {
-			ports.executeErr = ErrStageWaiting
+			ports.result = StageExecutionResult{Status: StageExecutionWaiting}
 		}
-		service := NewExecuteCurrentStage(store, store, legacy, nil)
-		service.ConfigureWorkspace(ports, ports, ports)
+		service := NewExecuteCurrentStage(store, store, ports, ports, ports, nil)
 		err = service.Execute(context.Background(), "w", "r")
 		if waiting && !errors.Is(err, ErrStageWaiting) {
 			t.Fatalf("expected waiting: %v", err)
@@ -204,5 +227,44 @@ func TestServiceCoordinatesWorkspaceAndDoesNotCollectWhileWaiting(t *testing.T) 
 		if !slices.Equal(ports.calls, expected) {
 			t.Fatalf("calls = %v", ports.calls)
 		}
+	}
+}
+
+func TestStageExecutionOutcomesControlAttemptAndCollection(t *testing.T) {
+	cause := errors.New("execution stopped")
+	cases := []struct {
+		name       string
+		result     StageExecutionResult
+		wantStatus run.AttemptStatus
+		wantErr    error
+	}{
+		{"waiting", StageExecutionResult{Status: StageExecutionWaiting, Err: cause}, run.AttemptStatusRunning, ErrStageWaiting},
+		{"cancelled", StageExecutionResult{Status: StageExecutionCancelled, Err: context.Canceled}, run.AttemptStatusRunning, context.Canceled},
+		{"interrupted", StageExecutionResult{Status: StageExecutionInterrupted, Err: cause}, run.AttemptStatusRunning, cause},
+		{"failed", StageExecutionResult{Status: StageExecutionFailed, Err: cause}, run.AttemptStatusFailed, cause},
+		{"invalid", StageExecutionResult{Status: "invalid"}, run.AttemptStatusFailed, nil},
+		{"failure without cause", StageExecutionResult{Status: StageExecutionFailed}, run.AttemptStatusFailed, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := &workflow.Workflow{ID: "w", ArtifactSpecs: map[identity.ArtifactSpecID]artifact.ArtifactSpec{"doc": {Type: artifact.ArtifactTypeMD}}, Outputs: map[identity.PortName]workflow.PortRef{"result": {StageID: "stage", Port: "out"}}, StageDefinitions: map[identity.StageID]workflow.StageDefinition{"stage": {Outputs: map[identity.PortName]identity.ArtifactSpecID{"out": "doc"}}}}
+			w.AssignIDs()
+			r, err := run.NewWorkflowRun("r", w, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			store := &testStore{w: w, r: r}
+			ports := &workspacePorts{result: tc.result}
+			err = NewExecuteCurrentStage(store, store, ports, ports, ports, nil).Execute(context.Background(), "w", "r")
+			if err == nil || (tc.wantErr != nil && !errors.Is(err, tc.wantErr)) {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got := r.StageRuns["stage"].Attempts[0].Status; got != tc.wantStatus {
+				t.Fatalf("attempt status = %q, want %q", got, tc.wantStatus)
+			}
+			if slices.Contains(ports.calls, "collect") {
+				t.Fatal("collected outputs for unfinished execution")
+			}
+		})
 	}
 }

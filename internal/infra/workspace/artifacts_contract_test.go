@@ -1,4 +1,4 @@
-package localrun
+package workspace
 
 import (
 	"os"
@@ -15,7 +15,7 @@ import (
 func TestMaterializeManifestAndConflict(t *testing.T) {
 	dir := t.TempDir()
 	a := artifact.Artifact{ID: "input", ArtifactSpecID: "doc", Content: "input contents"}
-	store := &Store{dir: t.TempDir(), state: snapshot{Run: &run.WorkflowRun{Artifacts: map[identity.ArtifactID]artifact.Artifact{a.ID: a}}}}
+	store := &testWorkspaceStore{dir: t.TempDir(), run: &run.WorkflowRun{Artifacts: map[identity.ArtifactID]artifact.Artifact{a.ID: a}}}
 	attempt := run.StageAttempt{ID: "attempt", Inputs: map[identity.PortName]identity.ArtifactID{"task": a.ID}, ArtifactSpecs: map[identity.ArtifactSpecID]artifact.ArtifactSpec{"doc": {ID: "doc", Type: artifact.ArtifactTypeMD}}, Definition: workflow.StageDefinition{InputDir: "inbox"}}
 	paths, err := prepareWorkspace(dir, attempt, store)
 	if err != nil {
@@ -93,7 +93,7 @@ func TestDiffArtifactIncludesTrackedChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := artifact.Artifact{ID: "diff", ArtifactSpecID: "changes", Diff: &artifact.DiffReference{Workspace: repo, BaselineCommit: baseline, Identity: workspaceIdentity}}
-	store := &Store{dir: t.TempDir(), state: snapshot{Run: &run.WorkflowRun{Artifacts: map[identity.ArtifactID]artifact.Artifact{a.ID: a}}}}
+	store := &testWorkspaceStore{dir: t.TempDir(), run: &run.WorkflowRun{Artifacts: map[identity.ArtifactID]artifact.Artifact{a.ID: a}}}
 	attempt := run.StageAttempt{ID: "attempt", Inputs: map[identity.PortName]identity.ArtifactID{"changes": a.ID}, ArtifactSpecs: map[identity.ArtifactSpecID]artifact.ArtifactSpec{"changes": {ID: "changes", Type: artifact.ArtifactTypeDiff}}}
 	target := t.TempDir()
 	paths, err := prepareWorkspace(target, attempt, store)

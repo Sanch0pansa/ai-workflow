@@ -14,27 +14,25 @@ import (
 	"ai-workflow/internal/agent"
 )
 
-const interruptGrace = 5 * time.Second
+const (
+	ProviderID     = "codex"
+	interruptGrace = 5 * time.Second
+)
 
-type Runner struct {
+type Client struct {
 	codexBinaryPath string
 }
 
-var _ agent.Runner = (*Runner)(nil)
-var _ agent.Client = (*Runner)(nil)
+var _ agent.Client = (*Client)(nil)
 
-func New(codexBinaryPath string) *Runner {
+func New(codexBinaryPath string) *Client {
 	if codexBinaryPath == "" {
 		codexBinaryPath = "codex"
 	}
-	return &Runner{codexBinaryPath: codexBinaryPath}
+	return &Client{codexBinaryPath: codexBinaryPath}
 }
 
-func (r *Runner) Run(ctx context.Context, req agent.Request, hooks agent.Hooks) error {
-	return agent.New(r).Run(ctx, req, hooks)
-}
-
-func (r *Runner) RunClient(ctx context.Context, req agent.Request, hooks agent.ClientHooks) error {
+func (r *Client) RunTurn(ctx context.Context, req agent.TurnRequest, hooks agent.ClientHooks) error {
 	cwd, binary, err := r.resolvePaths(req.Directory)
 	if err != nil {
 		return err
@@ -240,7 +238,7 @@ const (
 	turnInterrupted turnStatus = "interrupted"
 )
 
-func (r *Runner) resolvePaths(directory string) (string, string, error) {
+func (r *Client) resolvePaths(directory string) (string, string, error) {
 	cwd, err := filepath.Abs(directory)
 	if err != nil {
 		return "", "", fmt.Errorf("resolve Codex workspace: %w", err)

@@ -1,4 +1,4 @@
-package localrun
+package workspace
 
 import (
 	"context"
@@ -10,7 +10,7 @@ import (
 	"ai-workflow/internal/domain/run"
 )
 
-func (e *StageExecutor) PrepareWorkspace(ctx context.Context, attempt run.StageAttempt) (app.Workspace, error) {
+func (e *LocalFileWorkspaceManager) PrepareWorkspace(ctx context.Context, attempt run.StageAttempt) (app.Workspace, error) {
 	if err := ctx.Err(); err != nil {
 		return app.Workspace{}, err
 	}
@@ -26,15 +26,15 @@ func descriptorFromWorkspace(workspace app.Workspace) (workspaceDescriptor, erro
 	return workspaceDescriptor{Directory: workspace.Directory, Baseline: workspace.Baseline, Type: workspace.Kind, Device: device, Inode: inode}, nil
 }
 
-func (e *StageExecutor) MaterializeInputs(ctx context.Context, attempt run.StageAttempt, workspace app.Workspace) (app.MaterializedInputs, error) {
+func (e *LocalFileWorkspaceManager) MaterializeInputs(ctx context.Context, attempt run.StageAttempt, workspace app.Workspace) (app.MaterializedInputs, error) {
 	if err := ctx.Err(); err != nil {
 		return app.MaterializedInputs{}, err
 	}
 	paths, err := prepareWorkspace(workspace.Directory, attempt, e.Store)
-	return app.MaterializedInputs{Inputs: paths.Inputs, PreviousOutputs: paths.PreviousOutputs, Outputs: paths.Outputs, GateResults: paths.GateResults}, err
+	return app.MaterializedInputs{ManifestPath: paths.ManifestPath, Inputs: paths.Inputs, PreviousOutputs: paths.PreviousOutputs, Outputs: paths.Outputs, GateResults: paths.GateResults}, err
 }
 
-func (e *StageExecutor) CollectOutputs(ctx context.Context, attempt run.StageAttempt, workspace app.Workspace, inputs app.MaterializedInputs) (map[identity.PortName]artifact.Artifact, error) {
+func (e *LocalFileWorkspaceManager) CollectOutputs(ctx context.Context, attempt run.StageAttempt, workspace app.Workspace, inputs app.MaterializedInputs) (map[identity.PortName]artifact.Artifact, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

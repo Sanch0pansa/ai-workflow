@@ -17,6 +17,8 @@ type FileAnswers struct {
 	Directory string
 }
 
+var _ AnswerReader = FileAnswers{}
+
 func (r FileAnswers) Find(ctx context.Context, requestID string) (Answer, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return Answer{}, false, err

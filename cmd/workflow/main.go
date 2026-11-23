@@ -15,13 +15,17 @@ import (
 
 	"ai-workflow/internal/agent"
 	"ai-workflow/internal/app"
+	"ai-workflow/internal/app/agentstage"
 	"ai-workflow/internal/domain/artifact"
 	"ai-workflow/internal/domain/identity"
 	"ai-workflow/internal/domain/run"
 	"ai-workflow/internal/domain/workflow"
 	"ai-workflow/internal/human"
 	"ai-workflow/internal/infra/agent/codex"
-	"ai-workflow/internal/infra/localrun"
+	"ai-workflow/internal/infra/idgen"
+	"ai-workflow/internal/infra/runstore"
+	"ai-workflow/internal/infra/sessionstore"
+	"ai-workflow/internal/infra/workspace"
 
 	"gopkg.in/yaml.v3"
 )
@@ -82,7 +86,7 @@ func runWorkflow(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	store, err := localrun.Open(stateDir)
+	store, err := runstore.OpenLocalFileRunStore(stateDir)
 	if errors.Is(err, os.ErrNotExist) {
 		store, err = createRun(stateDir, *definition, inputs)
 	}
@@ -90,16 +94,16 @@ func runWorkflow(ctx context.Context, args []string) error {
 		return err
 	}
 
-	executor := &localrun.StageExecutor{
-		Store: store, Runner: codex.New(*binary),
-		Answers: answerRepo(stateDir), Wait: *wait, Bindings: bindings,
-	}
-	service := app.NewExecuteCurrentStage(store, store, executor, nil)
-	service.ConfigureWorkspace(executor, executor, executor)
+	workspace := &workspace.LocalFileWorkspaceManager{Store: store, Bindings: bindings}
+	executor := &agentstage.AgentStageExecutor{Sessions: &sessionstore.LocalFileSessionStoreFactory{Store: store}, Provider: codex.ProviderID, Client: codex.New(*binary), Answers: answerRepo(stateDir), Wait: *wait}
+	service := app.NewExecuteCurrentStage(store, store, workspace, workspace, executor, nil)
 	workflowID, runID := store.IDs()
 	err = service.Execute(ctx, workflowID, runID)
 	if !errors.Is(err, agent.ErrSessionPersistence) && (errors.Is(err, app.ErrStageWaiting) || errors.Is(err, app.ErrGateWaiting) || (ctx.Err() != nil && errors.Is(err, ctx.Err()))) {
 		return nil
+	}
+	if errors.Is(err, app.ErrStageInterrupted) {
+		return err
 	}
 	if err != nil {
 		return errors.Join(err, store.MarkError(err))
@@ -107,7 +111,7 @@ func runWorkflow(ctx context.Context, args []string) error {
 	return nil
 }
 
-func createRun(dir, filename string, inputFlags []string) (*localrun.Store, error) {
+func createRun(dir, filename string, inputFlags []string) (*runstore.LocalFileRunStore, error) {
 	if filename == "" {
 		return nil, errors.New("first launch requires -workflow")
 	}
@@ -147,14 +151,14 @@ func createRun(dir, filename string, inputFlags []string) (*localrun.Store, erro
 			return nil, err
 		}
 		inputs[name] = artifact.Artifact{
-			ID: identity.ArtifactID(localrun.NewID()), ArtifactSpecID: spec, Content: string(data),
+			ID: identity.ArtifactID(idgen.NewID()), ArtifactSpecID: spec, Content: string(data),
 		}
 	}
-	r, err := run.NewWorkflowRun(identity.WorkflowRunID(localrun.NewID()), &w, inputs)
+	r, err := run.NewWorkflowRun(identity.WorkflowRunID(idgen.NewID()), &w, inputs)
 	if err != nil {
 		return nil, err
 	}
-	return localrun.Create(dir, &w, r)
+	return runstore.CreateLocalFileRunStore(dir, &w, r)
 }
 
 func registerAnswer(ctx context.Context, args []string) error {
@@ -168,7 +172,7 @@ func registerAnswer(ctx context.Context, args []string) error {
 	if *dir == "" || *id == "" || flags.NArg() != 0 {
 		return errors.New("answer requires -state-dir and -request-id and accepts no positional arguments")
 	}
-	store, err := localrun.Open(*dir)
+	store, err := runstore.OpenLocalFileRunStore(*dir)
 	if err != nil {
 		return err
 	}

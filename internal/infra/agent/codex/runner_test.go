@@ -22,7 +22,7 @@ func TestRunnerAnswersOrInterruptsAnActiveToolCall(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 
-			req := agent.Request{Directory: t.TempDir(), Prompt: "Write the report."}
+			req := agent.TurnRequest{Directory: t.TempDir(), Prompt: "Write the report."}
 			if mode == "resume" {
 				req.ThreadID = "thread-1"
 			}
@@ -30,7 +30,8 @@ func TestRunnerAnswersOrInterruptsAnActiveToolCall(t *testing.T) {
 			hookDone := make(chan struct{})
 			var activities []agent.Activity
 			var thread string
-			err := New(binary).Run(ctx, req, agent.Hooks{
+			err := New(binary).RunTurn(ctx, req, agent.ClientHooks{
+				Tools: []agent.ToolDefinition{{Type: "function", Name: "ask_human"}},
 				Thread: func(_ context.Context, threadID string) error {
 					thread = threadID
 					return nil
@@ -41,7 +42,15 @@ func TestRunnerAnswersOrInterruptsAnActiveToolCall(t *testing.T) {
 						close(activityReceived)
 					}
 				},
-				AskHuman: func(ctx context.Context, question agent.Question) (string, error) {
+				InvokeTool: func(ctx context.Context, call agent.ToolCall) (string, error) {
+					var args struct {
+						Question string   `json:"question"`
+						Choices  []string `json:"choices"`
+					}
+					if err := json.Unmarshal(call.Arguments, &args); err != nil {
+						return "", err
+					}
+					question := agent.Question{CallID: call.ID, Text: args.Question, Choices: args.Choices}
 					defer close(hookDone)
 					if question.CallID != "call-1" || question.Text != "Format?" ||
 						!slices.Equal(question.Choices, []string{"CSV", "JSON"}) {

@@ -1,4 +1,4 @@
-package localrun
+package runstore
 
 import (
 	"encoding/json"
@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"ai-workflow/internal/agent"
+	"ai-workflow/internal/app"
 	"ai-workflow/internal/domain/artifact"
 	"ai-workflow/internal/domain/identity"
 	"ai-workflow/internal/domain/run"
@@ -18,18 +19,23 @@ import (
 	"ai-workflow/internal/human"
 )
 
-type Store struct {
+type LocalFileRunStore struct {
 	dir   string
 	mu    sync.Mutex
 	state snapshot
 }
 
+var (
+	_ app.RunStore         = (*LocalFileRunStore)(nil)
+	_ app.DeclarationStore = (*LocalFileRunStore)(nil)
+)
+
 type snapshot struct {
 	RunID        identity.WorkflowRunID `json:"run_id"`
 	WorkflowName string                 `json:"workflow_name"`
-	Status       string                 `json:"status"`
+	Status       SnapshotStatus         `json:"status"`
 	Stages       []stageView            `json:"stages"`
-	Active       *activeAttempt         `json:"active,omitempty"`
+	Active       *ActiveAttempt         `json:"active,omitempty"`
 	Question     *human.Question        `json:"question,omitempty"`
 	Error        string                 `json:"error,omitempty"`
 
@@ -43,7 +49,7 @@ type stageView struct {
 	Status string           `json:"status"`
 }
 
-type activeAttempt struct {
+type ActiveAttempt struct {
 	StageID   identity.StageID        `json:"stage_id"`
 	AttemptID identity.StageAttemptID `json:"attempt_id"`
 	ThreadID  string                  `json:"thread_id,omitempty"`
@@ -51,13 +57,13 @@ type activeAttempt struct {
 	Activity  []agent.Activity        `json:"activity,omitempty"`
 }
 
-func Open(dir string) (*Store, error) {
+func OpenLocalFileRunStore(dir string) (*LocalFileRunStore, error) {
 	data, err := os.ReadFile(filepath.Join(dir, "state.json"))
 	if err != nil {
 		return nil, err
 	}
 
-	s := &Store{dir: dir}
+	s := &LocalFileRunStore{dir: dir}
 	if err := json.Unmarshal(data, &s.state); err != nil {
 		return nil, fmt.Errorf("read state.json: %w", err)
 	}
@@ -70,11 +76,11 @@ func Open(dir string) (*Store, error) {
 	return s, nil
 }
 
-func Create(dir string, w *workflow.Workflow, r *run.WorkflowRun) (*Store, error) {
+func CreateLocalFileRunStore(dir string, w *workflow.Workflow, r *run.WorkflowRun) (*LocalFileRunStore, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	s := &Store{dir: dir, state: snapshot{
+	s := &LocalFileRunStore{dir: dir, state: snapshot{
 		RunID: r.ID, WorkflowName: w.Name, Workflow: w,
 	}}
 	if err := s.SaveRun(r); err != nil {
@@ -83,19 +89,19 @@ func Create(dir string, w *workflow.Workflow, r *run.WorkflowRun) (*Store, error
 	return s, nil
 }
 
-func (s *Store) IDs() (identity.WorkflowID, identity.WorkflowRunID) {
+func (s *LocalFileRunStore) IDs() (identity.WorkflowID, identity.WorkflowRunID) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.state.Workflow.ID, s.state.RunID
 }
 
-func (s *Store) PendingQuestion() *human.Question {
+func (s *LocalFileRunStore) PendingQuestion() *human.Question {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.state.Question
 }
 
-func (s *Store) ReadDeclaration(id identity.WorkflowID) (*workflow.Workflow, error) {
+func (s *LocalFileRunStore) ReadDeclaration(id identity.WorkflowID) (*workflow.Workflow, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.state.Workflow.ID != id {
@@ -104,7 +110,7 @@ func (s *Store) ReadDeclaration(id identity.WorkflowID) (*workflow.Workflow, err
 	return s.state.Workflow, nil
 }
 
-func (s *Store) ReadRun(id identity.WorkflowRunID) (*run.WorkflowRun, error) {
+func (s *LocalFileRunStore) ReadRun(id identity.WorkflowRunID) (*run.WorkflowRun, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.state.RunID != id {
@@ -120,7 +126,7 @@ func (s *Store) ReadRun(id identity.WorkflowRunID) (*run.WorkflowRun, error) {
 	return r, json.Unmarshal(data, r)
 }
 
-func (s *Store) SaveRun(r *run.WorkflowRun) error {
+func (s *LocalFileRunStore) SaveRun(r *run.WorkflowRun) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	data, err := json.Marshal(r)
@@ -140,11 +146,11 @@ func (s *Store) SaveRun(r *run.WorkflowRun) error {
 		}
 	}
 	if next.Active == nil {
-		next.Status = string(r.Status)
+		next.Status = SnapshotStatus(r.Status)
 		if r.Status == run.RunStatusRunning {
 			for _, stage := range r.StageRuns {
 				if stage.Status == run.StageStatusChecking {
-					next.Status = "checking"
+					next.Status = SnapshotStatusChecking
 					break
 				}
 			}
@@ -153,7 +159,7 @@ func (s *Store) SaveRun(r *run.WorkflowRun) error {
 	return s.save(next)
 }
 
-func (s *Store) ReadArtifact(id identity.ArtifactID) (*artifact.Artifact, error) {
+func (s *LocalFileRunStore) ReadArtifact(id identity.ArtifactID) (*artifact.Artifact, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	a, ok := s.state.Run.Artifacts[id]
@@ -163,7 +169,7 @@ func (s *Store) ReadArtifact(id identity.ArtifactID) (*artifact.Artifact, error)
 	return &a, nil
 }
 
-func (s *Store) SaveArtifact(a *artifact.Artifact) error {
+func (s *LocalFileRunStore) SaveArtifact(a *artifact.Artifact) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := s.state
@@ -180,28 +186,28 @@ func (s *Store) SaveArtifact(a *artifact.Artifact) error {
 	return s.save(next)
 }
 
-func (s *Store) MarkError(err error) error {
+func (s *LocalFileRunStore) MarkError(err error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := s.state
 	next.Error = err.Error()
-	next.Status = "failed"
+	next.Status = SnapshotStatusFailed
 	return s.save(next)
 }
 
-func (s *Store) attemptState(a run.StageAttempt) (activeAttempt, *human.Question) {
+func (s *LocalFileRunStore) AttemptState(a run.StageAttempt) (ActiveAttempt, *human.Question) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := s.state
 	if next.Active == nil || next.Active.AttemptID != a.ID {
-		next.Active = &activeAttempt{StageID: a.Definition.ID, AttemptID: a.ID}
+		next.Active = &ActiveAttempt{StageID: a.Definition.ID, AttemptID: a.ID}
 		next.Question = nil
 	}
 	return *next.Active, next.Question
 }
 
-func (s *Store) updateActive(
-	a activeAttempt, status string, question *human.Question,
+func (s *LocalFileRunStore) UpdateActive(
+	a ActiveAttempt, status SnapshotStatus, question *human.Question,
 ) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -213,7 +219,7 @@ func (s *Store) updateActive(
 	return s.save(next)
 }
 
-func (s *Store) save(next snapshot) error {
+func (s *LocalFileRunStore) save(next snapshot) error {
 	next.Stages = projectStages(next)
 	data, err := json.Marshal(next)
 	if err != nil {
@@ -259,7 +265,7 @@ func projectStages(next snapshot) []stageView {
 		stage := next.Run.StageRuns[id]
 		status := string(stage.Status)
 		if next.Active != nil && next.Active.StageID == id {
-			status = next.Status
+			status = string(next.Status)
 		}
 		stages = append(stages, stageView{ID: id, Name: w.StageDefinitions[id].Name, Status: status})
 	}
@@ -267,4 +273,17 @@ func projectStages(next snapshot) []stageView {
 		visit(id)
 	}
 	return stages
+}
+
+// Directory returns the directory containing the run state.
+func (s *LocalFileRunStore) Directory() string { return s.dir }
+
+// QuestionForAttempt returns the pending question when it belongs to the attempt.
+func (s *LocalFileRunStore) QuestionForAttempt(id identity.StageAttemptID) *human.Question {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.Active != nil && s.state.Active.AttemptID == id {
+		return s.state.Question
+	}
+	return nil
 }
