@@ -9,13 +9,14 @@ import (
 type WorkspaceType string
 
 const (
-	WorkspaceExisting    WorkspaceType = "existing"
-	WorkspaceTemporary   WorkspaceType = "temporary"
-	WorkspaceGitWorktree WorkspaceType = "git_worktree"
+	WorkspaceAttemptDirectory WorkspaceType = ""
+	WorkspaceExisting         WorkspaceType = "existing"
+	WorkspaceTemporary        WorkspaceType = "temporary"
+	WorkspaceGitWorktree      WorkspaceType = "git_worktree"
 )
 
 // WorkspaceSpec names runtime bindings rather than embedding machine-specific paths.
-// An empty type selects the legacy local attempt directory.
+// An empty type selects a local directory dedicated to the attempt.
 type WorkspaceSpec struct {
 	Type       WorkspaceType `json:"type,omitempty" yaml:"type,omitempty"`
 	Path       string        `json:"path,omitempty" yaml:"path,omitempty"`
@@ -25,7 +26,7 @@ type WorkspaceSpec struct {
 
 func (s WorkspaceSpec) validate() error {
 	switch s.Type {
-	case "":
+	case WorkspaceAttemptDirectory:
 		if s.Path != "" || s.Repository != "" || s.Template != "" {
 			return fmt.Errorf("workspace fields require a type")
 		}

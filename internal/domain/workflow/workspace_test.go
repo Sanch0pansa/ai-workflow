@@ -11,7 +11,7 @@ func TestWorkspaceValidation(t *testing.T) {
 		spec  WorkspaceSpec
 		valid bool
 	}{
-		{"legacy", WorkspaceSpec{}, true},
+		{"attempt directory", WorkspaceSpec{}, true},
 		{"existing", WorkspaceSpec{Type: WorkspaceExisting, Path: "project"}, true},
 		{"temporary", WorkspaceSpec{Type: WorkspaceTemporary, Path: "root", Template: "{attempt_id}"}, true},
 		{"worktree", WorkspaceSpec{Type: WorkspaceGitWorktree, Path: "root", Repository: "repo"}, true},
