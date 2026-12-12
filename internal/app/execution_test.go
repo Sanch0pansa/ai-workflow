@@ -95,8 +95,17 @@ func TestExecuteStageAttempt(t *testing.T) {
 
 type gateExecutorFunc func(context.Context, workflow.Gate, []artifact.Artifact) (run.GateResult, error)
 
-func (f gateExecutorFunc) Execute(ctx context.Context, gate workflow.Gate, values []artifact.Artifact) (run.GateResult, error) {
-	return f(ctx, gate, values)
+func (f gateExecutorFunc) Execute(ctx context.Context, request GateRequest) (GateExecution, error) {
+	values := make([]artifact.Artifact, 0, len(request.Outputs))
+	for _, output := range request.Outputs {
+		values = append(values, output.Artifact)
+	}
+	result, err := f(ctx, request.Gate, values)
+	continuation := ""
+	if result.Status == run.GateStatusPending {
+		continuation = "test-question"
+	}
+	return GateExecution{Status: result.Status, Content: result.Content, Continuation: continuation}, err
 }
 
 func TestExecuteGatesAndRetryWithFeedback(t *testing.T) {

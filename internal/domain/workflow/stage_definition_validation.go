@@ -64,5 +64,5 @@ func (s StageDefinition) validateGates() error {
 			return fmt.Errorf("gate %q: %w", id, err)
 		}
 	}
-	return nil
+	return s.validateGateGraph()
 }

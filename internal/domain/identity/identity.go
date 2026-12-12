@@ -11,6 +11,8 @@ type ArtifactSpecID string
 type ArtifactID string
 type GateID string
 type GateResultID string
+type GateWaveID string
+type GateCheckID string
 
 // PortName identifies a port within its stage or workflow, not globally.
 type PortName string

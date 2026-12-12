@@ -70,7 +70,7 @@ func OpenLocalFileRunStore(dir string) (*LocalFileRunStore, error) {
 	if s.state.Workflow == nil || s.state.Run == nil {
 		return nil, fmt.Errorf("state.json is missing the workflow or run")
 	}
-	if err := s.state.Workflow.Validate(); err != nil {
+	if err := s.state.Workflow.ValidateSaved(); err != nil {
 		return nil, fmt.Errorf("read saved workflow: %w", err)
 	}
 	return s, nil

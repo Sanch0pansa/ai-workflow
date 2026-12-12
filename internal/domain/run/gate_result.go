@@ -19,6 +19,7 @@ const (
 // GateResult records one check execution; retries append results to history.
 type GateResult struct {
 	ID          identity.GateResultID `json:"id"`
+	CheckID     identity.GateCheckID  `json:"check_id"`
 	GateID      identity.GateID       `json:"gate_id"`
 	Status      GateStatus            `json:"status"`
 	ArtifactIDs []identity.ArtifactID `json:"artifact_ids"`

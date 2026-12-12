@@ -34,7 +34,7 @@ func exampleWorkflow() *workflow.Workflow {
 				Outputs:         map[identity.PortName]identity.ArtifactSpecID{"code": "code", "notes": "document"},
 				AllowedRevisits: []identity.StageID{"plan"},
 				Gates: map[identity.GateID]workflow.Gate{
-					"tests":  {Type: workflow.GateTypeCmd, OutputPorts: []identity.PortName{"code"}},
+					"tests":  {Type: workflow.GateTypeCmd, Config: workflow.GateConfig{Executable: "go"}, OutputPorts: []identity.PortName{"code"}},
 					"review": {ID: "review", Type: workflow.GateTypeHuman, OutputPorts: []identity.PortName{"notes"}},
 				},
 			},
@@ -94,8 +94,25 @@ func submitImplementation(t *testing.T, w *workflow.Workflow, r *run.WorkflowRun
 	}))
 }
 
+func startChecks(t *testing.T, w *workflow.Workflow, r *run.WorkflowRun, stage identity.StageID, attempt identity.StageAttemptID) {
+	t.Helper()
+	ids := make(map[identity.GateID]identity.GateCheckID)
+	for id := range w.StageDefinitions[stage].Gates {
+		ids[id] = identity.GateCheckID(id)
+	}
+	must(t, r.StartGateWave(w, stage, attempt, "wave", ids))
+	for _, checkID := range ids {
+		must(t, r.StartGateCheck(w, stage, attempt, "wave", checkID))
+	}
+}
+
+func finishChecks(t *testing.T, w *workflow.Workflow, r *run.WorkflowRun, stage identity.StageID, attempt identity.StageAttemptID) {
+	t.Helper()
+	must(t, r.FinishGateWave(w, stage, attempt, "wave"))
+}
+
 func gateResult(id identity.GateResultID, gate identity.GateID, status run.GateStatus, artifactID identity.ArtifactID) run.GateResult {
-	return run.GateResult{ID: id, GateID: gate, Status: status, ArtifactIDs: []identity.ArtifactID{artifactID}, Content: "feedback: " + string(id)}
+	return run.GateResult{ID: id, GateID: gate, CheckID: identity.GateCheckID(gate), Status: status, ArtifactIDs: []identity.ArtifactID{artifactID}, Content: "feedback: " + string(id)}
 }
 
 func TestAttemptUsesCurrentInputsPreviousOutputsAndSelectedFeedback(t *testing.T) {
@@ -103,8 +120,10 @@ func TestAttemptUsesCurrentInputsPreviousOutputsAndSelectedFeedback(t *testing.T
 	r := newRun(t, w)
 	submitPlan(t, w, r, "plan-1", "architecture-1")
 	submitImplementation(t, w, r, "implement-1", "1")
+	startChecks(t, w, r, "implement", "implement-1")
 	must(t, r.RecordGateResult(w, "implement", "implement-1", gateResult("tests-ok", "tests", run.GateStatusApproved, "code-1")))
 	must(t, r.RecordGateResult(w, "implement", "implement-1", gateResult("review-rejected", "review", run.GateStatusRejected, "notes-1")))
+	finishChecks(t, w, r, "implement", "implement-1")
 
 	a := start(t, w, r, "implement", "implement-2")
 	if a.Inputs["architecture"] != "architecture-1" || a.PreviousOutputs["code"] != "code-1" || a.PreviousAttemptID != "implement-1" {
@@ -129,6 +148,7 @@ func TestAttemptUsesCurrentInputsPreviousOutputsAndSelectedFeedback(t *testing.T
 	must(t, r.SubmitOutputs(w, "implement", "implement-2", map[identity.PortName]artifact.Artifact{
 		"code": value("code-2", "code"), "notes": value("notes-2", "document"),
 	}))
+	startChecks(t, w, r, "implement", "implement-2")
 	must(t, r.RecordGateResult(w, "implement", "implement-2", gateResult("review-ok-2", "review", run.GateStatusApproved, "notes-2")))
 	if r.StageRuns["implement"].Status != run.StageStatusChecking {
 		t.Fatal("previous attempt's test approval was reused for new artifacts")
@@ -144,6 +164,7 @@ func TestChecksUseSelectedArtifactsAndTechnicalFailureDoesNotRetryStage(t *testi
 	r := newRun(t, w)
 	submitPlan(t, w, r, "plan-1", "architecture-1")
 	submitImplementation(t, w, r, "implement-1", "1")
+	startChecks(t, w, r, "implement", "implement-1")
 	if err := r.RecordGateResult(w, "implement", "implement-1", gateResult("wrong", "tests", run.GateStatusApproved, "notes-1")); err == nil {
 		t.Fatal("check approved the wrong artifact")
 	}
@@ -156,12 +177,18 @@ func TestChecksUseSelectedArtifactsAndTechnicalFailureDoesNotRetryStage(t *testi
 	if _, err := r.StartAttempt(w, "implement", "unexpected-retry"); err == nil {
 		t.Fatal("technical check failure must not start a new stage attempt")
 	}
-	must(t, r.RecordGateResult(w, "implement", "implement-1", gateResult("tests-ok", "tests", run.GateStatusApproved, "code-1")))
+	must(t, r.RetryGateChecks(w, "implement", "implement-1", "wave", map[identity.GateID]identity.GateCheckID{"tests": "tests-retry"}))
+	must(t, r.StartGateCheck(w, "implement", "implement-1", "wave", "tests-retry"))
+	retry := gateResult("tests-ok", "tests", run.GateStatusApproved, "code-1")
+	retry.CheckID = "tests-retry"
+	must(t, r.RecordGateResult(w, "implement", "implement-1", retry))
 	if r.StageRuns["implement"].Status != run.StageStatusChecking {
 		t.Fatal("stage completed without human review")
 	}
-	must(t, r.RecordGateResult(w, "implement", "implement-1", gateResult("review-pending", "review", run.GateStatusPending, "notes-1")))
+	pending := gateResult("review-pending", "review", run.GateStatusPending, "notes-1")
+	must(t, r.SuspendGateCheck(w, "implement", "implement-1", "review", "question", pending))
 	must(t, r.RecordGateResult(w, "implement", "implement-1", gateResult("review-ok", "review", run.GateStatusApproved, "notes-1")))
+	finishChecks(t, w, r, "implement", "implement-1")
 	if r.StageRuns["implement"].Status != run.StageStatusCompleted || len(r.StageRuns["implement"].Attempts) != 1 {
 		t.Fatal("expected approval of the original attempt")
 	}
@@ -172,6 +199,7 @@ func TestRevisitPreservesHistoryAndResolvesNewInputs(t *testing.T) {
 	r := newRun(t, w)
 	submitPlan(t, w, r, "plan-1", "architecture-1")
 	submitImplementation(t, w, r, "implement-1", "1")
+	startChecks(t, w, r, "implement", "implement-1")
 	must(t, r.RecordGateResult(w, "implement", "implement-1", gateResult("review-rejected", "review", run.GateStatusRejected, "notes-1")))
 	feedback := run.Feedback{
 		Reason:      "architecture needs revision",
@@ -251,8 +279,10 @@ func TestCompletionDependsOnDeclaredOutputsAndIsTerminal(t *testing.T) {
 	}
 	submitPlan(t, w, r, "plan-1", "architecture-1")
 	submitImplementation(t, w, r, "implement-1", "1")
+	startChecks(t, w, r, "implement", "implement-1")
 	must(t, r.RecordGateResult(w, "implement", "implement-1", gateResult("tests-ok", "tests", run.GateStatusApproved, "code-1")))
 	must(t, r.RecordGateResult(w, "implement", "implement-1", gateResult("review-ok", "review", run.GateStatusApproved, "notes-1")))
+	finishChecks(t, w, r, "implement", "implement-1")
 	start(t, w, r, "deliver", "deliver-1")
 	must(t, r.SubmitOutputs(w, "deliver", "deliver-1", map[identity.PortName]artifact.Artifact{"result": value("result-1", "code")}))
 	if r.Status != run.RunStatusCompleted || r.Outputs["result"] != "result-1" || r.StageRuns["unrelated"].Status != run.StageStatusPending {
@@ -311,12 +341,14 @@ func TestPersistedRunCanContinue(t *testing.T) {
 	r := newRun(t, w)
 	submitPlan(t, w, r, "plan-1", "architecture-1")
 	submitImplementation(t, w, r, "implement-1", "1")
+	startChecks(t, w, r, "implement", "implement-1")
 	data, err := json.Marshal(r)
 	must(t, err)
 	var restored run.WorkflowRun
 	must(t, json.Unmarshal(data, &restored))
 	must(t, restored.RecordGateResult(w, "implement", "implement-1", gateResult("tests-ok", "tests", run.GateStatusApproved, "code-1")))
 	must(t, restored.RecordGateResult(w, "implement", "implement-1", gateResult("review-ok", "review", run.GateStatusApproved, "notes-1")))
+	finishChecks(t, w, &restored, "implement", "implement-1")
 	ready, err := restored.ReadyStages(w)
 	must(t, err)
 	if !reflect.DeepEqual(ready, []identity.StageID{"deliver"}) {
@@ -423,7 +455,9 @@ func TestNewGateRequiresNewApprovalAndKeepsOldDefinition(t *testing.T) {
 	if len(r.StageRuns["plan"].Attempts[0].Definition.Gates) != 0 {
 		t.Fatal("adding a gate rewrote a previous attempt")
 	}
+	startChecks(t, w, r, "plan", "plan-2")
 	must(t, r.RecordGateResult(w, "plan", "plan-2", gateResult("new-review", "review", run.GateStatusApproved, "architecture-2")))
+	finishChecks(t, w, r, "plan", "plan-2")
 	if r.StageRuns["plan"].Status != run.StageStatusCompleted {
 		t.Fatal("new approval did not accept the stage")
 	}

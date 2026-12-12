@@ -28,6 +28,7 @@ type StageAttempt struct {
 	PreviousOutputs       map[identity.PortName]identity.ArtifactID         `json:"previous_outputs"`
 	Feedback              Feedback                                          `json:"feedback"`
 	Outputs               map[identity.PortName]identity.ArtifactID         `json:"outputs"`
+	GateWaves             []GateWave                                        `json:"gate_waves,omitempty"`
 	GateResults           []GateResult                                      `json:"gate_results"`
 }
 

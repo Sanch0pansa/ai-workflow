@@ -24,6 +24,15 @@ func (w *Workflow) StageFingerprint(stageID identity.StageID) string {
 		Bindings: w.IncomingBindings(stageID),
 		Specs:    w.StageArtifactSpecs(stageID),
 	}
+	// Normalize a copy so hashing never changes the workflow's declaration.
+	if snapshot.Stage.Gates != nil {
+		snapshot.Stage.Gates = make(map[identity.GateID]Gate, len(snapshot.Stage.Gates))
+		for id, gate := range w.StageDefinitions[stageID].Gates {
+			gate.DependsOn = append([]identity.GateID(nil), gate.DependsOn...)
+			sort.Slice(gate.DependsOn, func(i, j int) bool { return gate.DependsOn[i] < gate.DependsOn[j] })
+			snapshot.Stage.Gates[id] = gate
+		}
+	}
 	sort.Slice(snapshot.Bindings, func(i, j int) bool {
 		return snapshot.Bindings[i].To.Port < snapshot.Bindings[j].To.Port
 	})

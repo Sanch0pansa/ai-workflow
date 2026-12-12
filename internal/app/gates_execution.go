@@ -6,23 +6,25 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 
-	"ai-workflow/internal/domain/artifact"
+	"ai-workflow/internal/agent"
 	"ai-workflow/internal/domain/identity"
 	"ai-workflow/internal/domain/run"
 	"ai-workflow/internal/domain/workflow"
 )
 
-// ErrGateWaiting indicates a check has not yet produced a final verdict.
 var ErrGateWaiting = errors.New("gate is waiting for a verdict")
+var ErrGateInterrupted = errors.New("gate check requires an explicit retry")
+var ErrGatePersistence = errors.New("gate persistence failed")
 
 func currentCheckingAttempt(w *workflow.Workflow, r *run.WorkflowRun) (run.StageAttempt, bool) {
 	ids := w.RequiredStageIDs()
 	slices.Sort(ids)
 	for _, id := range ids {
 		stage := r.StageRuns[id]
-		if stage.Status != run.StageStatusChecking {
+		if stage == nil || stage.Status != run.StageStatusChecking {
 			continue
 		}
 		for _, attempt := range stage.Attempts {
@@ -34,91 +36,221 @@ func currentCheckingAttempt(w *workflow.Workflow, r *run.WorkflowRun) (run.Stage
 	return run.StageAttempt{}, false
 }
 
+func newGateID() (string, error) {
+	var id [16]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(id[:]), nil
+}
+
 func (e *StagesExecutionService) executeGates(ctx context.Context, w *workflow.Workflow, r *run.WorkflowRun, attempt run.StageAttempt) error {
-	ids := make([]identity.GateID, 0, len(attempt.Definition.Gates))
-	for id := range attempt.Definition.Gates {
+	wave, err := e.loadOrStartWave(w, r, attempt)
+	if err != nil {
+		return err
+	}
+	workspace, err := e.workspaceManager.PrepareWorkspace(ctx, attempt)
+	if err != nil {
+		return fmt.Errorf("prepare gate workspace: %w", err)
+	}
+	return e.runWaveChecks(ctx, w, r, attempt, wave, workspace)
+}
+
+func (e *StagesExecutionService) loadOrStartWave(w *workflow.Workflow, r *run.WorkflowRun, attempt run.StageAttempt) (run.GateWave, error) {
+	for _, wave := range attempt.GateWaves {
+		if !wave.Closed {
+			return wave, nil
+		}
+	}
+	waveID, err := newGateID()
+	if err != nil {
+		return run.GateWave{}, err
+	}
+	ids := make(map[identity.GateID]identity.GateCheckID)
+	for _, gateID := range attempt.ReadyGateIDs() {
+		id, err := newGateID()
+		if err != nil {
+			return run.GateWave{}, err
+		}
+		ids[gateID] = identity.GateCheckID(id)
+	}
+	if err := r.StartGateWave(w, attempt.Definition.ID, attempt.ID, identity.GateWaveID(waveID), ids); err != nil {
+		return run.GateWave{}, err
+	}
+	if err := e.runStore.SaveRun(r); err != nil {
+		return run.GateWave{}, err
+	}
+	updated, _ := currentCheckingAttempt(w, r)
+	for _, wave := range updated.GateWaves {
+		if !wave.Closed {
+			return wave, nil
+		}
+	}
+	return run.GateWave{}, errors.New("started gate wave not found")
+}
+
+type gateCallResult struct {
+	request   GateRequest
+	execution GateExecution
+	err       error
+}
+
+func (e *StagesExecutionService) runWaveChecks(ctx context.Context, w *workflow.Workflow, r *run.WorkflowRun, attempt run.StageAttempt, wave run.GateWave, workspace Workspace) error {
+	callCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	results := make(chan gateCallResult, len(wave.Checks))
+	latest := make(map[identity.GateID]run.GateCheck)
+	for _, check := range wave.Checks {
+		latest[check.GateID] = check
+	}
+	ids := make([]identity.GateID, 0, len(latest))
+	for id := range latest {
 		ids = append(ids, id)
 	}
 	slices.Sort(ids)
-	latest := make(map[identity.GateID]run.GateStatus)
-	for _, result := range attempt.GateResults {
-		latest[result.GateID] = result.Status
-	}
+	active := 0
+	var failure error
 	for _, id := range ids {
-		if latest[id] == run.GateStatusApproved {
+		check := latest[id]
+		if check.State == run.GateCheckRunning {
+			if err := r.InterruptGateCheck(w, attempt.Definition.ID, attempt.ID, check.ID); err != nil {
+				failure = err
+				break
+			}
+			if err := e.runStore.SaveRun(r); err != nil {
+				failure = err
+				break
+			}
 			continue
 		}
-		if err := ctx.Err(); err != nil {
-			return err
+		if check.State != run.GateCheckQueued && check.State != run.GateCheckPending {
+			continue
 		}
-		gate := attempt.Definition.Gates[id]
-		executor := e.gateExecutors[gate.Type]
-		if executor == nil {
-			return fmt.Errorf("gate %q: executor for %q is not configured", id, gate.Type)
-		}
-		artifacts, err := gateArtifacts(r, attempt, gate)
+		request, err := gateRequest(r, attempt, wave.ID, check, workspace)
 		if err != nil {
-			return err
+			failure = err
+			break
 		}
-		result, err := executor.Execute(ctx, gate, artifacts)
-		if err != nil {
-			return fmt.Errorf("execute gate %q: %w", id, err)
+		executor := e.gateExecutors[request.Gate.Type]
+		if check.State == run.GateCheckQueued {
+			if err := r.StartGateCheck(w, attempt.Definition.ID, attempt.ID, wave.ID, check.ID); err != nil {
+				failure = err
+				break
+			}
+			if err := e.runStore.SaveRun(r); err != nil {
+				failure = err
+				break
+			}
 		}
-		if err := completeGateResult(&result, id, artifacts); err != nil {
-			return err
+		active++
+		go func() {
+			if executor == nil {
+				results <- gateCallResult{request: request, err: fmt.Errorf("gate %q: executor for %q is not configured", request.Gate.ID, request.Gate.Type)}
+				return
+			}
+			execution, err := executor.Execute(callCtx, request)
+			results <- gateCallResult{request, execution, err}
+		}()
+	}
+	if failure != nil {
+		cancel()
+	}
+	for range active {
+		result := <-results
+		if failure != nil {
+			continue
 		}
-		if err := r.RecordGateResult(w, attempt.Definition.ID, attempt.ID, result); err != nil {
-			return fmt.Errorf("record gate %q: %w", id, err)
+		if errors.Is(result.err, agent.ErrSessionPersistence) || errors.Is(result.err, ErrGatePersistence) {
+			failure = result.err
+			cancel()
+			continue
 		}
-		if err := e.runStore.SaveRun(r); err != nil {
-			return fmt.Errorf("save gate %q result: %w", id, err)
+		if ctx.Err() != nil && errors.Is(result.err, ctx.Err()) {
+			continue
 		}
-		switch result.Status {
-		case run.GateStatusRejected:
-			return nil
-		case run.GateStatusPending:
-			return fmt.Errorf("gate %q: %w", id, ErrGateWaiting)
-		case run.GateStatusError:
-			return fmt.Errorf("gate %q failed to run: %s", id, result.Content)
+		if err := e.recordGateExecution(w, r, result); err != nil {
+			failure = err
+			cancel()
 		}
 	}
-	return nil
+	if failure != nil {
+		return failure
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	updated, ok := currentCheckingAttempt(w, r)
+	if !ok {
+		return nil
+	}
+	for _, current := range updated.GateWaves {
+		if current.ID != wave.ID {
+			continue
+		}
+		last := make(map[identity.GateID]run.GateCheck)
+		for _, check := range current.Checks {
+			last[check.GateID] = check
+		}
+		for _, check := range last {
+			switch check.State {
+			case run.GateCheckPending:
+				return ErrGateWaiting
+			case run.GateCheckInterrupted, run.GateCheckRunning:
+				return ErrGateInterrupted
+			}
+		}
+	}
+	if err := r.FinishGateWave(w, attempt.Definition.ID, attempt.ID, wave.ID); err != nil {
+		return err
+	}
+	return e.runStore.SaveRun(r)
 }
 
-func gateArtifacts(r *run.WorkflowRun, attempt run.StageAttempt, gate workflow.Gate) ([]artifact.Artifact, error) {
-	values := make([]artifact.Artifact, 0, len(gate.OutputPorts))
+func gateRequest(r *run.WorkflowRun, attempt run.StageAttempt, waveID identity.GateWaveID, check run.GateCheck, workspace Workspace) (GateRequest, error) {
+	gate := attempt.Definition.Gates[check.GateID]
+	gate.OutputPorts = slices.Clone(gate.OutputPorts)
+	gate.DependsOn = slices.Clone(gate.DependsOn)
+	gate.Config.Args = slices.Clone(gate.Config.Args)
+	gate.Params = maps.Clone(gate.Params)
+	request := GateRequest{RunID: r.ID, StageID: attempt.Definition.ID, AttemptID: attempt.ID, WaveID: waveID, CheckID: check.ID, Gate: gate, Workspace: workspace, Continuation: check.Continuation}
 	for _, port := range gate.OutputPorts {
 		id, ok := attempt.Outputs[port]
 		if !ok {
-			return nil, fmt.Errorf("gate %q: missing output %q", gate.ID, port)
+			return request, fmt.Errorf("gate %q: missing output %q", gate.ID, port)
 		}
 		value, ok := r.Artifacts[id]
 		if !ok {
-			return nil, fmt.Errorf("gate %q: missing artifact %q", gate.ID, id)
+			return request, fmt.Errorf("gate %q: missing artifact %q", gate.ID, id)
 		}
-		values = append(values, value)
+		if value.Diff != nil {
+			diff := *value.Diff
+			value.Diff = &diff
+		}
+		request.Outputs = append(request.Outputs, GateOutput{Port: port, Artifact: value})
 	}
-	return values, nil
+	return request, nil
 }
 
-func completeGateResult(result *run.GateResult, gateID identity.GateID, artifacts []artifact.Artifact) error {
-	if result.ID == "" {
-		var id [16]byte
-		if _, err := rand.Read(id[:]); err != nil {
-			return fmt.Errorf("generate gate result ID: %w", err)
-		}
-		result.ID = identity.GateResultID(hex.EncodeToString(id[:]))
+func (e *StagesExecutionService) recordGateExecution(w *workflow.Workflow, r *run.WorkflowRun, call gateCallResult) error {
+	id, err := newGateID()
+	if err != nil {
+		return err
 	}
-	if result.GateID == "" {
-		result.GateID = gateID
+	result := run.GateResult{ID: identity.GateResultID(id), CheckID: call.request.CheckID, GateID: call.request.Gate.ID, Status: call.execution.Status, Content: call.execution.Content}
+	for _, output := range call.request.Outputs {
+		result.ArtifactIDs = append(result.ArtifactIDs, output.Artifact.ID)
 	}
-	if result.GateID != gateID {
-		return fmt.Errorf("gate %q returned result for gate %q", gateID, result.GateID)
+	if call.err != nil {
+		result.Status = run.GateStatusError
+		result.Content = call.err.Error()
 	}
-	if result.ArtifactIDs == nil {
-		for _, value := range artifacts {
-			result.ArtifactIDs = append(result.ArtifactIDs, value.ID)
-		}
+	if result.Status == run.GateStatusPending {
+		err = r.SuspendGateCheck(w, call.request.StageID, call.request.AttemptID, call.request.CheckID, call.execution.Continuation, result)
+	} else {
+		err = r.RecordGateResult(w, call.request.StageID, call.request.AttemptID, result)
 	}
-	return nil
+	if err != nil {
+		return err
+	}
+	return e.runStore.SaveRun(r)
 }

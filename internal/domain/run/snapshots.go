@@ -24,6 +24,10 @@ func cloneAttempt(value StageAttempt) StageAttempt {
 	value.PreviousOutputs = maps.Clone(value.PreviousOutputs)
 	value.Outputs = maps.Clone(value.Outputs)
 	value.Feedback = cloneFeedback(value.Feedback)
+	value.GateWaves = slices.Clone(value.GateWaves)
+	for i := range value.GateWaves {
+		value.GateWaves[i].Checks = slices.Clone(value.GateWaves[i].Checks)
+	}
 	value.GateResults = slices.Clone(value.GateResults)
 	for i := range value.GateResults {
 		value.GateResults[i].ArtifactIDs = slices.Clone(value.GateResults[i].ArtifactIDs)
@@ -39,6 +43,8 @@ func cloneDefinition(value workflow.StageDefinition) workflow.StageDefinition {
 	value.Gates = maps.Clone(value.Gates)
 	for id, gate := range value.Gates {
 		gate.OutputPorts = slices.Clone(gate.OutputPorts)
+		gate.DependsOn = slices.Clone(gate.DependsOn)
+		gate.Config.Args = slices.Clone(gate.Config.Args)
 		gate.Params = maps.Clone(gate.Params)
 		value.Gates[id] = gate
 	}
