@@ -159,3 +159,20 @@ func (s *sessionRuntime) toolDelivered(_ context.Context, callID string) error {
 	s.session.Delivery = AnswerDeliveryUnknown
 	return s.save()
 }
+
+func (s *sessionRuntime) setFinalResponse(_ context.Context, text string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.session.FinalResponse = text
+	return s.save()
+}
+
+func (s *sessionRuntime) clearFinalResponse() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.session.FinalResponse == "" {
+		return nil
+	}
+	s.session.FinalResponse = ""
+	return s.save()
+}

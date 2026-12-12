@@ -115,6 +115,7 @@ type activityEvent struct {
 	Item struct {
 		Type    string `json:"type"`
 		Text    string `json:"text"`
+		Phase   string `json:"phase"`
 		Command string `json:"command"`
 		Changes []struct {
 			Path string `json:"path"`
@@ -127,4 +128,20 @@ type activityEvent struct {
 
 func isActivityMethod(method string) bool {
 	return method == methodItemStarted || method == methodItemCompleted || method == methodError
+}
+
+// reportFinalResponse delivers only provider-marked final messages through the
+// durable response contract, independently of best-effort activity display.
+func reportFinalResponse(ctx context.Context, turn turnRef, hooks agent.ClientHooks, msg message) error {
+	if hooks.FinalResponse == nil || msg.Method != methodItemCompleted {
+		return nil
+	}
+	var event activityEvent
+	if err := json.Unmarshal(msg.Params, &event); err != nil {
+		return err
+	}
+	if event.turnRef != turn || event.Item.Type != itemAgentMessage || event.Item.Phase != "final_answer" {
+		return nil
+	}
+	return hooks.FinalResponse(ctx, event.Item.Text)
 }

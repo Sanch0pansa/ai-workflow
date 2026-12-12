@@ -17,7 +17,7 @@ func prepareClientHooks(state *sessionRuntime, registerActivity func(Activity)) 
 		return ClientHooks{}, fmt.Errorf("decode ask_human definition: %w", err)
 	}
 	hooks := ClientHooks{
-		Thread: state.setThread, Activity: registerActivity, ToolDelivered: state.toolDelivered,
+		Thread: state.setThread, FinalResponse: state.setFinalResponse, Activity: registerActivity, ToolDelivered: state.toolDelivered,
 		Tools:      []ToolDefinition{definition},
 		InvokeTool: func(ctx context.Context, call ToolCall) (string, error) { return invokeTool(ctx, call, state.askHuman) },
 	}

@@ -295,6 +295,9 @@ func (c *client) handleTurnMessage(toolCtx context.Context, turn turnRef, hooks 
 			return true, done.result()
 		}
 	default:
+		if err := reportFinalResponse(toolCtx, turn, hooks, msg); err != nil {
+			return false, err
+		}
 		reportActivity(turn, hooks, msg)
 	}
 	return false, nil

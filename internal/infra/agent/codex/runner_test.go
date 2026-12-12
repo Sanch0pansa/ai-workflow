@@ -216,3 +216,21 @@ func TestCodexAppServerPeer(t *testing.T) {
 	)})
 	os.Exit(0)
 }
+
+func TestFinalResponseUsesProviderFinalPhase(t *testing.T) {
+	turn := turnRef{ThreadID: "thread", TurnID: "turn"}
+	var values []string
+	hooks := agent.ClientHooks{FinalResponse: func(_ context.Context, text string) error { values = append(values, text); return nil }}
+	for _, phase := range []string{"commentary", "final_answer"} {
+		params, err := json.Marshal(map[string]any{"threadId": "thread", "turnId": "turn", "item": map[string]any{"type": "agentMessage", "phase": phase, "text": phase}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := reportFinalResponse(context.Background(), turn, hooks, message{Method: methodItemCompleted, Params: params}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(values) != 1 || values[0] != "final_answer" {
+		t.Fatalf("final responses: %v", values)
+	}
+}

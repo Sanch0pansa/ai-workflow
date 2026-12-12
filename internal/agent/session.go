@@ -6,6 +6,7 @@ import "fmt"
 type Session struct {
 	ID                string         `json:"id"`
 	Provider          string         `json:"provider"`
+	FinalResponse     string         `json:"final_response,omitempty"`
 	ProviderSessionID string         `json:"provider_session_id,omitempty"`
 	State             SessionState   `json:"state"`
 	ToolCallID        string         `json:"tool_call_id,omitempty"`

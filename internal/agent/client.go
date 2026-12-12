@@ -33,6 +33,7 @@ type ToolCall struct {
 
 type ClientHooks struct {
 	Thread        func(context.Context, string) error
+	FinalResponse func(context.Context, string) error
 	Activity      func(Activity)
 	ToolDelivered func(context.Context, string) error
 	Tools         []ToolDefinition

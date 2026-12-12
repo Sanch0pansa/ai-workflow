@@ -52,6 +52,9 @@ func (a *Agent) Run(ctx context.Context, request Request, registerActivity func(
 	if err := state.prepareContinuation(ctx, &request); err != nil {
 		return err
 	}
+	if err := state.clearFinalResponse(); err != nil {
+		return err
+	}
 	if err := state.transition(SessionConnecting); err != nil {
 		return err
 	}
