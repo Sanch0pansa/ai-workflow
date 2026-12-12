@@ -16,16 +16,22 @@ import (
 	"ai-workflow/internal/agent"
 	"ai-workflow/internal/app"
 	"ai-workflow/internal/app/agentstage"
+	gateagent "ai-workflow/internal/app/gates/agent"
+	"ai-workflow/internal/app/gates/command"
+	gatehuman "ai-workflow/internal/app/gates/human"
 	"ai-workflow/internal/domain/artifact"
 	"ai-workflow/internal/domain/identity"
 	"ai-workflow/internal/domain/run"
 	"ai-workflow/internal/domain/workflow"
 	"ai-workflow/internal/human"
 	"ai-workflow/internal/infra/agent/codex"
+	"ai-workflow/internal/infra/gatecommand"
+	humanadapter "ai-workflow/internal/infra/gatehuman"
+	"ai-workflow/internal/infra/gatereview"
 	"ai-workflow/internal/infra/idgen"
 	"ai-workflow/internal/infra/runstore"
 	"ai-workflow/internal/infra/sessionstore"
-	"ai-workflow/internal/infra/workspace"
+	workspacepkg "ai-workflow/internal/infra/workspace"
 
 	"gopkg.in/yaml.v3"
 )
@@ -41,15 +47,17 @@ func main() {
 
 func dispatch(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: workflow <run|answer> [options]")
+		return errors.New("usage: workflow <run|answer|retry-gates> [options]")
 	}
 	switch args[0] {
 	case "run":
 		return runWorkflow(ctx, args[1:])
 	case "answer":
 		return registerAnswer(ctx, args[1:])
+	case "retry-gates":
+		return retryGateChecks(args[1:])
 	default:
-		return fmt.Errorf("unknown command %q; use run or answer", args[0])
+		return fmt.Errorf("unknown command %q; use run, answer or retry-gates", args[0])
 	}
 }
 
@@ -94,12 +102,17 @@ func runWorkflow(ctx context.Context, args []string) error {
 		return err
 	}
 
-	workspace := &workspace.LocalFileWorkspaceManager{Store: store, Bindings: bindings}
+	workspace := &workspacepkg.LocalFileWorkspaceManager{Store: store, Bindings: bindings}
 	executor := &agentstage.AgentStageExecutor{Sessions: &sessionstore.LocalFileSessionStoreFactory{Store: store}, Provider: codex.ProviderID, Client: codex.New(*binary), Answers: answerRepo(stateDir), Wait: *wait}
-	service := app.NewExecuteCurrentStage(store, store, workspace, workspace, executor, nil)
+	gateExecutors := map[workflow.GateType]app.GateExecutor{
+		workflow.GateTypeAgent: gateagent.Executor{Reviews: &gatereview.Sessions{Store: store, Client: codex.New(*binary), Provider: codex.ProviderID, Answers: answerRepo(stateDir), Wait: *wait}, Artifacts: workspacepkg.GateArtifactReader{}},
+		workflow.GateTypeCmd:   command.Executor{Runner: gatecommand.Runner{}},
+		workflow.GateTypeHuman: gatehuman.Executor{Questions: humanadapter.Questions{Store: store, Answers: answerRepo(stateDir)}, Artifacts: workspacepkg.GateArtifactReader{}, Wait: *wait},
+	}
+	service := app.NewExecuteCurrentStage(store, store, workspace, workspace, executor, gateExecutors)
 	workflowID, runID := store.IDs()
 	err = service.Execute(ctx, workflowID, runID)
-	if !errors.Is(err, agent.ErrSessionPersistence) && (errors.Is(err, app.ErrStageWaiting) || errors.Is(err, app.ErrGateWaiting) || (ctx.Err() != nil && errors.Is(err, ctx.Err()))) {
+	if !errors.Is(err, agent.ErrSessionPersistence) && !errors.Is(err, app.ErrGatePersistence) && (errors.Is(err, app.ErrStageWaiting) || errors.Is(err, app.ErrGateWaiting) || (ctx.Err() != nil && errors.Is(err, ctx.Err()))) {
 		return nil
 	}
 	if errors.Is(err, app.ErrStageInterrupted) {
@@ -165,7 +178,7 @@ func registerAnswer(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("answer", flag.ContinueOnError)
 	dir := flags.String("state-dir", "", "directory containing workflow state")
 	id := flags.String("request-id", "", "question ID from state.json")
-	text := flags.String("text", "", "answer to the question")
+	text := flags.String("text", "", "answer text; human gate verdicts require JSON with decision and comment")
 	if err := flags.Parse(args); err != nil {
 		return commandParseError(err)
 	}
@@ -177,13 +190,18 @@ func registerAnswer(ctx context.Context, args []string) error {
 		return err
 	}
 	repo := answerRepo(*dir)
-	if question := store.PendingQuestion(); question == nil || question.ID != *id {
+	if !store.IsOpenQuestion(*id) {
 		_, exists, err := repo.Find(ctx, *id)
 		if err != nil {
 			return err
 		}
 		if !exists {
 			return fmt.Errorf("question %q is not open", *id)
+		}
+	}
+	if store.IsOpenGateQuestion(*id) {
+		if _, err := humanadapter.ParseAnswer(*text); err != nil {
+			return err
 		}
 	}
 	return repo.Register(ctx, *id, human.Answer{Text: *text})
