@@ -31,13 +31,15 @@ var (
 )
 
 type snapshot struct {
-	RunID        identity.WorkflowRunID `json:"run_id"`
-	WorkflowName string                 `json:"workflow_name"`
-	Status       SnapshotStatus         `json:"status"`
-	Stages       []stageView            `json:"stages"`
-	Active       *ActiveAttempt         `json:"active,omitempty"`
-	Question     *human.Question        `json:"question,omitempty"`
-	Error        string                 `json:"error,omitempty"`
+	RunID          identity.WorkflowRunID                 `json:"run_id"`
+	WorkflowName   string                                 `json:"workflow_name"`
+	Status         SnapshotStatus                         `json:"status"`
+	Stages         []stageView                            `json:"stages"`
+	Active         *ActiveAttempt                         `json:"active,omitempty"`
+	Question       *human.Question                        `json:"question,omitempty"`
+	ReviewSessions map[identity.GateCheckID]ReviewSession `json:"review_sessions,omitempty"`
+	GateQuestions  []human.Question                       `json:"gate_questions,omitempty"`
+	Error          string                                 `json:"error,omitempty"`
 
 	Workflow *workflow.Workflow `json:"workflow"`
 	Run      *run.WorkflowRun   `json:"run"`
@@ -138,6 +140,7 @@ func (s *LocalFileRunStore) SaveRun(r *run.WorkflowRun) error {
 	if err := json.Unmarshal(data, next.Run); err != nil {
 		return err
 	}
+	next.GateQuestions = openGateQuestions(next.GateQuestions, r)
 	if next.Active != nil {
 		stage := r.StageRuns[next.Active.StageID]
 		if stage == nil || stage.Status != run.StageStatusRunning || stage.CurrentAttemptID != next.Active.AttemptID {

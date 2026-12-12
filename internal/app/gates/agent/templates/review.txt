@@ -1,0 +1,7 @@
+Review the following stage outputs. Return exactly one JSON object with fields "decision" ("approve" or "reject") and "comment".
+
+{{.Instruction}}
+{{range .Materials}}
+--- Output {{.Port}} ---
+{{.Content}}
+{{end}}

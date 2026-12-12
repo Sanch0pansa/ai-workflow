@@ -10,6 +10,7 @@ import (
 type Question struct {
 	ID        string   `json:"id"`
 	AttemptID string   `json:"attempt_id"`
+	CheckID   string   `json:"check_id,omitempty"`
 	Text      string   `json:"text"`
 	Choices   []string `json:"choices,omitempty"`
 }
